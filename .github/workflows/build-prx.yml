@@ -27,13 +27,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld llvm make git curl
 
-      - name: cache toolchain tarball + sdk
+      - name: cache tarball + sdk
         uses: actions/cache@v4
         with:
           path: |
             .tc
             SDK
-          key: ps4-oo-${{ runner.os }}-v6
+          key: ps4-sdk-${{ runner.os }}-v7
+          restore-keys: |
+            ps4-sdk-${{ runner.os }}-
 
       - name: build
         id: build
@@ -47,11 +49,11 @@ jobs:
           {
             echo "### rdr2menu build — run ${{ github.run_number }}"
             echo '```'
-            grep -m 30 -E '==>|curl exit|downloaded bytes|libSceLibcInternal|link ok|DONE|error:|BUILD FAILED' build.log 2>/dev/null || true
+            grep -m 40 -E '==>|link OK|stub|DONE|error:|BUILD FAILED|Try' build.log 2>/dev/null || true
             echo '```'
             echo "### tail"
             echo '```'
-            tail -n 30 build.log 2>/dev/null || true
+            tail -n 35 build.log 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -64,7 +66,6 @@ jobs:
             compile.log
             link.log
             prx.log
-            sdk.log
           if-no-files-found: ignore
 
       - name: upload prx
