@@ -1,8 +1,9 @@
-/* rdr2menu v12 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
-   v12: safe-boot gate — without /data/RDR2Menu/arm the plugin only hooks +
-        logs stage0..3 (read-only natives) and never runs menu/tick.
-   log: /data/RDR2Menu/last.log · kill switch: /data/RDR2Menu/disable
-   menu: R1+O or UP+DOWN · dpad nav · X run · O close */
+/* rdr2menu v13 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
+   v13: on-screen drawn menu (DRAW_RECT + _BG_DISPLAY_TEXT) + auto-arm
+        + fixed Vector3 coords + notification fallback if UI natives missing.
+   log: /data/RDR2Menu/last.log · kill: /data/RDR2Menu/disable
+        hold: /data/RDR2Menu/safe (no auto-arm) · instant arm: /data/RDR2Menu/arm
+   menu: R1+O or UP+DOWN · UP/DOWN nav · L1 x5 · LEFT/RIGHT category · X run · O close */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -34,11 +35,12 @@
 #define F_LOG    DIR_CFG "/last.log"
 #define F_OFF    DIR_CFG "/disable"
 #define F_ARM    DIR_CFG "/arm"
+#define F_SAFE   DIR_CFG "/safe"
 
 attr_public const char *g_pluginName    = "rdr2menu";
-attr_public const char *g_pluginDesc    = "RDR2 - cmds + online pickups + xp/rank/gold (v12)";
+attr_public const char *g_pluginDesc    = "RDR2 - drawn menu + cmds + online pickups + xp/rank/gold (v13)";
 attr_public const char *g_pluginAuth    = "Unrestricted";
-attr_public uint32_t    g_pluginVersion = 0x000C0000u;
+attr_public uint32_t    g_pluginVersion = 0x000D0000u;
 
 /* ---------- tiny formatter + raw logger (no libc stdio in the hook path) ---------- */
 static int s_n(char *d, int cap, int p, const char *s) {
@@ -157,94 +159,102 @@ enum {
   N_SET_PED_DAMAGE_CLEANLINESS, N_IS_META_PED_USING_COMPONENT, N_REMOVE_TAG_FROM_META_PED,
   N_UPDATE_PED_VARIATION, N_SET_ACTIVE_META_PED_COMPONENTS_UPDATED,
   N_IS_CONTROL_PRESSED, N_IS_DISABLED_CONTROL_JUST_PRESSED, N_DISABLE_CONTROL_ACTION,
-  N_SET_INPUT_EXCLUSIVE, N_WAIT, N_COUNT
+  N_SET_INPUT_EXCLUSIVE, N_WAIT,
+  /* v13: screen drawing (RDR2 / RedM nativedb hashes) */
+  N_BG_TEXT, N_BG_SCALE, N_BG_COLOR, N_DRAW_RECT, N_VAR_STR,
+  N_COUNT
 };
 
 typedef struct { uint64_t hash; uint32_t eu; } Nat;
 static const Nat g_tab[N_COUNT] = {
-  [N_GET_FRAME_COUNT]                  = { 0x77DFA958FCF100C1ULL, 0x1f7f9a0 },
-  [N_GET_PLAYER_PED]                   = { 0x275F255ED201B937ULL, 0x21b9140 },
-  [N_PLAYER_ID]                        = { 0x217E9DC48139933DULL, 0x21bdaa0 },
-  [N_PLAYER_PED_ID]                    = { 0x096275889B8E0EE0ULL, 0x21bdac0 },
-  [N_DOES_ENTITY_EXIST]                = { 0xd42bd6eb2e0f1677ULL, 0x1e5a450 },
-  [N_SET_ENTITY_INVINCIBLE]            = { 0xA5C38736C426FCB8ULL, 0x1e635f0 },
-  [N_SET_ENTITY_CAN_BE_DAMAGED]        = { 0x0D06D522B90E861FULL, 0x1e63140 },
-  [N_SET_ENTITY_PROOFS]                = { 0xFAEE099C6F890BB8ULL, 0x1e63e90 },
-  [N_SET_ENTITY_HEALTH]                = { 0xAC2767ED8BDFAB15ULL, 0x1e635d0 },
-  [N_GET_ENTITY_MAX_HEALTH]            = { 0x15D757606D170C3CULL, 0x1e5baa0 },
-  [N_SET_PED_RESET_FLAG]               = { 0xc1e8a365bf3b29f2ULL, 0x2131fb0 },
-  [N_SET_PLAYER_INVINCIBLE]            = { 0xFEBEEBC9CBDF4B12ULL, 0x21be1c0 },
-  [N_SET_EVERYONE_IGNORE_PLAYER]       = { 0x34630A768925B852ULL, 0x21b9be0 },
-  [N_SET_MAX_WANTED_LEVEL]             = { 0x28A4BD2CEE236E19ULL, 0x21b98c0 },
-  [N_SET_DISABLE_PLAYER_WANTED_LEVEL]  = { 0x8674D138391FFB1BULL, 0x21ba730 },
-  [N_SET_LAW_DISABLED]                 = { 0x8DE82BC774F3B862ULL, 0x1f2e220 },
-  [N_CLEAR_PLAYER_WANTED_LEVEL]        = { 0x4E4B996C928C7AA6ULL, 0x21b9740 },
-  [N_CLEAR_WANTED_SCORE]               = { 0x062B4A4A3396351DULL, 0x1f2dec0 },
-  [N_CLEAR_PLAYER_PAST_CRIMES]         = { 0xBCC6DC59E32A2BDCULL, 0x1f30d00 },
-  [N_APPLY_FORCE_TO_ENTITY]            = { 0xF15E8F5D333F09C4ULL, 0x1e620b0 },
-  [N_IS_PED_RAGDOLL]                   = { 0x47E4E977581C5B55ULL, 0x2129130 },
-  [N_IS_PED_RUNNING]                   = { 0xC5286FFC176F28A2ULL, 0x22f2430 },
-  [N_IS_PED_SPRINTING]                 = { 0x57E457CD2C0FC168ULL, 0x22f2560 },
-  [N_SET_SWIM_MULTIPLIER]              = { 0xBFCEABDE34DA5085ULL, 0x21bf1d0 },
-  [N_SET_SUPER_JUMP]                   = { 0xB3E9BE963F10C445ULL, 0x1f83e30 },
-  [N_SET_ENTITY_VISIBLE]               = { 0x1794B4FCC84D812FULL, 0x1e640f0 },
-  [N_SET_ENTITY_ALPHA]                 = { 0x0DF7692B1D9E7BA7ULL, 0x1e645c0 },
-  [N_RESET_ENTITY_ALPHA]               = { 0x744B9EF44779D9ABULL, 0x1e64770 },
-  [N_SET_ENTITY_COORDS]                = { 0x06843DA7060A026BULL, 0x1e63470 },
-  [N_SET_TIME_SCALE]                   = { 0x9682AF6050854856ULL, 0x1f7e6d0 },
-  [N_MODIFY_INFINITE_TRAIL_VISION]     = { 0x28A13BF6B05C3D83ULL, 0x21bfa20 },
-  [N_SET_ATTRIBUTE_CORE_VALUE]         = { 0xC6258F41D86676E0ULL, 0x1d5e630 },
-  [N_RESTORE_PLAYER_STAMINA]           = { 0xC41F4B6E23FE6A4AULL, 0x21bbfd0 },
-  [N_SPECIAL_ABILITY_RESTORE]          = { 0x51345AE20F22C261ULL, 0x21bfc50 },
-  [N_SET_PED_INFINITE_AMMO_CLIP]       = { 0xFBAA1E06B6BCA741ULL, 0x23f4f50 },
-  [N_SET_PED_INFINITE_AMMO]            = { 0x3EDCB0505123623BULL, 0x23f4f30 },
-  [N_SET_PLAYER_WEAPON_DAMAGE_MODIFIER]= { 0x94D529F7B73D7A85ULL, 0x21c2c60 },
-  [N_SET_PED_SHOOT_RATE]               = { 0x614DA022990752DCULL, 0x2120150 },
-  [N_SET_PED_FIRING_PATTERN]           = { 0x9AC577F5A12AD8A9ULL, 0x211fd60 },
-  [N_SET_PLAYER_TOTAL_ACCURACY_MODIFIER]={ 0x967FF5BC0CFE6D26ULL, 0x21c3f20 },
-  [N_SET_PED_ACCURACY]                 = { 0x7AEFB85C1D49DEB6ULL, 0x21127e0 },
-  [N_ADD_OWNED_EXPLOSION]              = { 0xD84A917A64D4D016ULL, 0x1e78f20 },
-  [N_GET_PED_LAST_WEAPON_IMPACT_COORD] = { 0x6C4D0409BA1A2BC2ULL, 0x23f8460 },
-  [N_IS_PED_ON_MOUNT]                  = { 0x460BC76A0E10655EULL, 0x2114860 },
-  [N_GET_MOUNT]                        = { 0xE7E11B8DCBED1058ULL, 0x2114a20 },
-  [N_GET_SADDLE_HORSE]                 = { 0xB48050D326E9A2F3ULL, 0x21c2660 },
-  [N_SET_MOUNT_BONDING_LEVEL]          = { 0xA69899995997A63BULL, 0x2115e40 },
-  [N_PAUSE_CLOCK]                      = { 0x4D1A590C92BF377EULL, 0x1dc8910 },
-  [N_SET_CLOCK_TIME]                   = { 0x3A52C59FFB2DEED8ULL, 0x1dc8830 },
-  [N_SET_WEATHER_TYPE]                 = { 0x59174F1AFE095B5AULL, 0x1f7edf0 },
-  [N_SET_CURR_WEATHER_STATE]           = { 0xFA3E3CA8A1DE6D5DULL, 0x1f7f0b0 },
-  [N_SET_WEATHER_TYPE_FROZEN]          = { 0xD74ACDF7DB8114AFULL, 0x1f7f140 },
-  [N_MONEY_INCREMENT]                  = { 0xBC3422DC91667621ULL, 0x1f8c1c0 },
-  [N_MONEY_GET]                        = { 0x0C02DABFA3B98176ULL, 0x1f8c120 },
-  [N_MONEY_DECREMENT]                  = { 0x466BC8769CF26A7AULL, 0x1f8c150 },
-  [N_STAT_ID_SET_INT]                  = { 0xA4DDF5DF95E65EEEULL, 0x221b990 },
-  [N_GIVE_WEAPON_TO_PED]               = { 0x5E3BDDBCB83F3D84ULL, 0x23f5990 },
-  [N_SET_PED_AMMO]                     = { 0x14E56BC5B5DB6A19ULL, 0x23f4a30 },
-  [N_ENABLE_ALL_SPECIAL_AMMO]          = { 0x404514D231DB27A0ULL, 0x23fd730 },
-  [N_GET_PED_AMMO_TYPE]                = { 0x7FEAD38B326B9F74ULL, 0x23f5630 },
-  [N_SET_PED_AMMO_BY_TYPE]             = { 0x5FD1E1F011E76D7EULL, 0x23f54b0 },
-  [N_GIVE_WEAPON_COMPONENT]            = { 0x74C9090FDD1BB48EULL, 0x23fa620 },
-  [N_SET_CURRENT_PED_WEAPON]           = { 0xADF692B254977C0CULL, 0x23f5d50 },
-  [N_REMOVE_ALL_PED_WEAPONS]           = { 0xF25DF915FA38C5F3ULL, 0x23f7b50 },
-  [N_SET_ALLOW_DUAL_WIELD]             = { 0x83B8D50EB9446BBAULL, 0x23fbc80 },
-  [N_GET_BEST_PED_WEAPON]              = { 0x8483E98E8B888AE2ULL, 0x23f66d0 },
-  [N_CLEAR_PED_ENV_DIRT]               = { 0x6585D955A68452A5ULL, 0x212dba0 },
-  [N_CLEAR_PED_BLOOD_DAMAGE]           = { 0x8FE22675A5A45817ULL, 0x212c970 },
-  [N_CLEAR_PED_BLOOD_DAMAGE_BY_ZONE]   = { 0x56E3B78C5408D9F4ULL, 0x212ca00 },
-  [N_CLEAR_PED_BLOOD_DAMAGE_FACIAL]    = { 0x7F5D88333EE8A86FULL, 0x212cd10 },
-  [N_CLEAR_PED_DAMAGE_DECAL_BY_ZONE]   = { 0x523C79AEEFCC4A2AULL, 0x212cb40 },
-  [N_CLEAR_PED_WETNESS]                = { 0x9C720776DAA43E7EULL, 0x212d3b0 },
-  [N_SET_PED_DIRT_CLEANED]             = { 0xE3144B932DFDFF65ULL, 0x2139ef0 },
-  [N_SET_PED_DAMAGE_CLEANLINESS]       = { 0x7528720101A807A5ULL, 0x2117570 },
-  [N_IS_META_PED_USING_COMPONENT]      = { 0xFB4891BD7578CDC1ULL, 0x21455e0 },
-  [N_REMOVE_TAG_FROM_META_PED]         = { 0xD710A5007C2AC539ULL, 0x2145a60 },
-  [N_UPDATE_PED_VARIATION]             = { 0xCC8CA3E88256E58FULL, 0x2146070 },
-  [N_SET_ACTIVE_META_PED_COMPONENTS_UPDATED] = { 0xAAB86462966168CEULL, 0x214e040 },
-  [N_IS_CONTROL_PRESSED]               = { 0xF3A21BCD95725A4AULL, 0x2040610 },
-  [N_IS_DISABLED_CONTROL_JUST_PRESSED] = { 0x91AEF906BCA88877ULL, 0x2040a50 },
-  [N_DISABLE_CONTROL_ACTION]           = { 0xFE99B66D079CF6BCULL, 0x20418a0 },
-  [N_SET_INPUT_EXCLUSIVE]              = { 0xEDE476E5EE29EDB1ULL, 0x20416b0 },
+  [N_GET_FRAME_COUNT]                  = { 0x77DFA958FCF100C1ULL, 0 },
+  [N_GET_PLAYER_PED]                   = { 0x275F255ED201B937ULL, 0 },
+  [N_PLAYER_ID]                        = { 0x217E9DC48139933DULL, 0 },
+  [N_PLAYER_PED_ID]                    = { 0x096275889B8E0EE0ULL, 0 },
+  [N_DOES_ENTITY_EXIST]                = { 0xd42bd6eb2e0f1677ULL, 0 },
+  [N_SET_ENTITY_INVINCIBLE]            = { 0xA5C38736C426FCB8ULL, 0 },
+  [N_SET_ENTITY_CAN_BE_DAMAGED]        = { 0x0D06D522B90E861FULL, 0 },
+  [N_SET_ENTITY_PROOFS]                = { 0xFAEE099C6F890BB8ULL, 0 },
+  [N_SET_ENTITY_HEALTH]                = { 0xAC2767ED8BDFAB15ULL, 0 },
+  [N_GET_ENTITY_MAX_HEALTH]            = { 0x15D757606D170C3CULL, 0 },
+  [N_SET_PED_RESET_FLAG]               = { 0xc1e8a365bf3b29f2ULL, 0 },
+  [N_SET_PLAYER_INVINCIBLE]            = { 0xFEBEEBC9CBDF4B12ULL, 0 },
+  [N_SET_EVERYONE_IGNORE_PLAYER]       = { 0x34630A768925B852ULL, 0 },
+  [N_SET_MAX_WANTED_LEVEL]             = { 0x28A4BD2CEE236E19ULL, 0 },
+  [N_SET_DISABLE_PLAYER_WANTED_LEVEL]  = { 0x8674D138391FFB1BULL, 0 },
+  [N_SET_LAW_DISABLED]                 = { 0x8DE82BC774F3B862ULL, 0 },
+  [N_CLEAR_PLAYER_WANTED_LEVEL]        = { 0x4E4B996C928C7AA6ULL, 0 },
+  [N_CLEAR_WANTED_SCORE]               = { 0x062B4A4A3396351DULL, 0 },
+  [N_CLEAR_PLAYER_PAST_CRIMES]         = { 0xBCC6DC59E32A2BDCULL, 0 },
+  [N_APPLY_FORCE_TO_ENTITY]            = { 0xF15E8F5D333F09C4ULL, 0 },
+  [N_IS_PED_RAGDOLL]                   = { 0x47E4E977581C5B55ULL, 0 },
+  [N_IS_PED_RUNNING]                   = { 0xC5286FFC176F28A2ULL, 0 },
+  [N_IS_PED_SPRINTING]                 = { 0x57E457CD2C0FC168ULL, 0 },
+  [N_SET_SWIM_MULTIPLIER]              = { 0xBFCEABDE34DA5085ULL, 0 },
+  [N_SET_SUPER_JUMP]                   = { 0xB3E9BE963F10C445ULL, 0 },
+  [N_SET_ENTITY_VISIBLE]               = { 0x1794B4FCC84D812FULL, 0 },
+  [N_SET_ENTITY_ALPHA]                 = { 0x0DF7692B1D9E7BA7ULL, 0 },
+  [N_RESET_ENTITY_ALPHA]               = { 0x744B9EF44779D9ABULL, 0 },
+  [N_SET_ENTITY_COORDS]                = { 0x06843DA7060A026BULL, 0 },
+  [N_SET_TIME_SCALE]                   = { 0x9682AF6050854856ULL, 0 },
+  [N_MODIFY_INFINITE_TRAIL_VISION]     = { 0x28A13BF6B05C3D83ULL, 0 },
+  [N_SET_ATTRIBUTE_CORE_VALUE]         = { 0xC6258F41D86676E0ULL, 0 },
+  [N_RESTORE_PLAYER_STAMINA]           = { 0xC41F4B6E23FE6A4AULL, 0 },
+  [N_SPECIAL_ABILITY_RESTORE]          = { 0x51345AE20F22C261ULL, 0 },
+  [N_SET_PED_INFINITE_AMMO_CLIP]       = { 0xFBAA1E06B6BCA741ULL, 0 },
+  [N_SET_PED_INFINITE_AMMO]            = { 0x3EDCB0505123623BULL, 0 },
+  [N_SET_PLAYER_WEAPON_DAMAGE_MODIFIER]= { 0x94D529F7B73D7A85ULL, 0 },
+  [N_SET_PED_SHOOT_RATE]               = { 0x614DA022990752DCULL, 0 },
+  [N_SET_PED_FIRING_PATTERN]           = { 0x9AC577F5A12AD8A9ULL, 0 },
+  [N_SET_PLAYER_TOTAL_ACCURACY_MODIFIER]={ 0x967FF5BC0CFE6D26ULL, 0 },
+  [N_SET_PED_ACCURACY]                 = { 0x7AEFB85C1D49DEB6ULL, 0 },
+  [N_ADD_OWNED_EXPLOSION]              = { 0xD84A917A64D4D016ULL, 0 },
+  [N_GET_PED_LAST_WEAPON_IMPACT_COORD] = { 0x6C4D0409BA1A2BC2ULL, 0 },
+  [N_IS_PED_ON_MOUNT]                  = { 0x460BC76A0E10655EULL, 0 },
+  [N_GET_MOUNT]                        = { 0xE7E11B8DCBED1058ULL, 0 },
+  [N_GET_SADDLE_HORSE]                 = { 0xB48050D326E9A2F3ULL, 0 },
+  [N_SET_MOUNT_BONDING_LEVEL]          = { 0xA69899995997A63BULL, 0 },
+  [N_PAUSE_CLOCK]                      = { 0x4D1A590C92BF377EULL, 0 },
+  [N_SET_CLOCK_TIME]                   = { 0x3A52C59FFB2DEED8ULL, 0 },
+  [N_SET_WEATHER_TYPE]                 = { 0x59174F1AFE095B5AULL, 0 },
+  [N_SET_CURR_WEATHER_STATE]           = { 0xFA3E3CA8A1DE6D5DULL, 0 },
+  [N_SET_WEATHER_TYPE_FROZEN]          = { 0xD74ACDF7DB8114AFULL, 0 },
+  [N_MONEY_INCREMENT]                  = { 0xBC3422DC91667621ULL, 0 },
+  [N_MONEY_GET]                        = { 0x0C02DABFA3B98176ULL, 0 },
+  [N_MONEY_DECREMENT]                  = { 0x466BC8769CF26A7AULL, 0 },
+  [N_STAT_ID_SET_INT]                  = { 0xA4DDF5DF95E65EEEULL, 0 },
+  [N_GIVE_WEAPON_TO_PED]               = { 0x5E3BDDBCB83F3D84ULL, 0 },
+  [N_SET_PED_AMMO]                     = { 0x14E56BC5B5DB6A19ULL, 0 },
+  [N_ENABLE_ALL_SPECIAL_AMMO]          = { 0x404514D231DB27A0ULL, 0 },
+  [N_GET_PED_AMMO_TYPE]                = { 0x7FEAD38B326B9F74ULL, 0 },
+  [N_SET_PED_AMMO_BY_TYPE]             = { 0x5FD1E1F011E76D7EULL, 0 },
+  [N_GIVE_WEAPON_COMPONENT]            = { 0x74C9090FDD1BB48EULL, 0 },
+  [N_SET_CURRENT_PED_WEAPON]           = { 0xADF692B254977C0CULL, 0 },
+  [N_REMOVE_ALL_PED_WEAPONS]           = { 0xF25DF915FA38C5F3ULL, 0 },
+  [N_SET_ALLOW_DUAL_WIELD]             = { 0x83B8D50EB9446BBAULL, 0 },
+  [N_GET_BEST_PED_WEAPON]              = { 0x8483E98E8B888AE2ULL, 0 },
+  [N_CLEAR_PED_ENV_DIRT]               = { 0x6585D955A68452A5ULL, 0 },
+  [N_CLEAR_PED_BLOOD_DAMAGE]           = { 0x8FE22675A5A45817ULL, 0 },
+  [N_CLEAR_PED_BLOOD_DAMAGE_BY_ZONE]   = { 0x56E3B78C5408D9F4ULL, 0 },
+  [N_CLEAR_PED_BLOOD_DAMAGE_FACIAL]    = { 0x7F5D88333EE8A86FULL, 0 },
+  [N_CLEAR_PED_DAMAGE_DECAL_BY_ZONE]   = { 0x523C79AEEFCC4A2AULL, 0 },
+  [N_CLEAR_PED_WETNESS]                = { 0x9C720776DAA43E7EULL, 0 },
+  [N_SET_PED_DIRT_CLEANED]             = { 0xE3144B932DFDFF65ULL, 0 },
+  [N_SET_PED_DAMAGE_CLEANLINESS]       = { 0x7528720101A807A5ULL, 0 },
+  [N_IS_META_PED_USING_COMPONENT]      = { 0xFB4891BD7578CDC1ULL, 0 },
+  [N_REMOVE_TAG_FROM_META_PED]         = { 0xD710A5007C2AC539ULL, 0 },
+  [N_UPDATE_PED_VARIATION]             = { 0xCC8CA3E88256E58FULL, 0 },
+  [N_SET_ACTIVE_META_PED_COMPONENTS_UPDATED] = { 0xAAB86462966168CEULL, 0 },
+  [N_IS_CONTROL_PRESSED]               = { 0xF3A21BCD95725A4AULL, 0 },
+  [N_IS_DISABLED_CONTROL_JUST_PRESSED] = { 0x91AEF906BCA88877ULL, 0 },
+  [N_DISABLE_CONTROL_ACTION]           = { 0xFE99B66D079CF6BCULL, 0 },
+  [N_SET_INPUT_EXCLUSIVE]              = { 0xEDE476E5EE29EDB1ULL, 0 },
   [N_WAIT]                             = { 0x4EDE34FBADD967A6ULL, 0 },
+  [N_BG_TEXT]                          = { 0x16794E044C9EFB58ULL, 0 },   /* _BG_DISPLAY_TEXT(text,x,y) */
+  [N_BG_SCALE]                         = { 0xA1253A3C870B6843ULL, 0 },   /* _BG_SET_TEXT_SCALE(sx,sy) */
+  [N_BG_COLOR]                         = { 0x16FA5CE47F184F1EULL, 0 },   /* _BG_SET_TEXT_COLOR(r,g,b,a) */
+  [N_DRAW_RECT]                        = { 0x405224591DF02025ULL, 0 },   /* DRAW_RECT(xc,yc,w,h,r,g,b,a,p8,p9) */
+  [N_VAR_STR]                          = { 0xFA925AC00EB830B9ULL, 0 },   /* VAR_STRING(flags,"LITERAL_STRING",txt) */
 };
 
 static uint64_t g_addr[N_COUNT];
@@ -329,7 +339,7 @@ static void ctx_calibrate(void *live) {
   else if (l == 2) { g_off_argc = 0x10; g_off_args = 8;    }
   g_layout = l;
   memset(g_ctx_tpl, 0, sizeof g_ctx_tpl);
-  if (rd((uint64_t)(uintptr_t)live, g_ctx_tpl, 0x20) == 0) g_tpl_ok = 1;   /* only the real 0x20 ctx */
+  if (rd((uint64_t)(uintptr_t)live, g_ctx_tpl, 0x20) == 0) g_tpl_ok = 1;
   klogf("ctx layout=%d argc@%u args@%u p8=%llx p10=%llx tpl=%d",
         l, g_off_argc, g_off_args, (unsigned long long)p8, (unsigned long long)p10, g_tpl_ok);
 }
@@ -373,6 +383,8 @@ void patches_init(uint64_t base, int is_eu) {
   klogf("key natives: frame=%d playerid=%d pedid=%d ped=%d ctrl=%d wait=%d",
         g_ok[N_GET_FRAME_COUNT], g_ok[N_PLAYER_ID], g_ok[N_PLAYER_PED_ID],
         g_ok[N_GET_PLAYER_PED], g_ok[N_IS_CONTROL_PRESSED], g_ok[N_WAIT]);
+  klogf("ui natives: bgtext=%d scale=%d color=%d rect=%d varstr=%d",
+        g_ok[N_BG_TEXT], g_ok[N_BG_SCALE], g_ok[N_BG_COLOR], g_ok[N_DRAW_RECT], g_ok[N_VAR_STR]);
 }
 int patches_found(void) { return g_resolved; }
 int patches_total(void) { return N_COUNT; }
@@ -380,7 +392,7 @@ uint64_t patches_get_player_ped(void) { return g_ok[N_GET_PLAYER_PED] ? g_addr[N
 unsigned patches_frame(void) { return (unsigned)n0(N_GET_FRAME_COUNT); }
 
 static int cur_player(void) { return (int)n0(N_PLAYER_ID); }
-/* v11+: GET_PLAYER_PED takes a Player handle (PLAYER_ID), NOT an index like 0xFF */
+/* GET_PLAYER_PED takes a Player handle (PLAYER_ID), NOT an index like 0xFF */
 static int cur_ped(void) {
   int p = (int)n0(N_PLAYER_PED_ID);
   if (!p) {
@@ -391,7 +403,7 @@ static int cur_ped(void) {
 }
 static int ent_exists(int e) { return e && (int)n1(N_DOES_ENTITY_EXIST, (uint32_t)e); }
 
-/* v11+: IS_CONTROL_PRESSED(int control, Hash action) */
+/* IS_CONTROL_PRESSED(int control, Hash action) */
 int  patches_ctrl_p(uint32_t c)    { return (int)n2(N_IS_CONTROL_PRESSED, 0, c); }
 int  patches_ctrl_just(uint32_t c) { return (int)n2(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, c); }
 void patches_block_ctrl(uint32_t c){ n3(N_DISABLE_CONTROL_ACTION, 0, c, 1); n2(N_SET_INPUT_EXCLUSIVE, 0, c); }
@@ -868,9 +880,10 @@ static uint64_t o1(int id, uint64_t a) { uint64_t s[1] = { a }; return ocall(id,
 
 typedef struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p2; } OlVec;
 
+/* v13: read packed Vector3 first (f0,f1,f2), fall back to padded (f0,f2,f4) */
 static int get_pos(void) {
   int ped = (int)o0(OL_PLAYER_PED_ID);
-  if (!ped) {                                   /* valid Player handle, never 0xFF */
+  if (!ped) {
     int pl = cur_player();
     if (pl) ped = (int)o1(OL_GET_PLAYER_PED, (uint32_t)pl);
   }
@@ -886,11 +899,13 @@ static int get_pos(void) {
   ((ol_fn)(uintptr_t)ol_addr[OL_GET_ENTITY_COORDS])((OlCtx *)(void *)cb);
   s_dep--;
   float *f = (float *)&v;
-  PX = f[0]; PY = f[2]; PZ = f[4];
-  if (PY > 20000.f || PY < -20000.f || PZ > 5000.f || PZ < -3000.f) {
-    PX = f[0]; PY = f[1]; PZ = f[2];
+  float x = f[0], y = f[1], z = f[2];
+  if (!(x > -20000.f && x < 20000.f && y > -20000.f && y < 20000.f && z > -2000.f && z < 4000.f)) {
+    x = f[0]; y = f[2]; z = f[4];
   }
-  return (PX != 0.f || PY != 0.f || PZ != 0.f);
+  if (x == 0.f && y == 0.f && z == 0.f) return 0;
+  PX = x; PY = y; PZ = z;
+  return 1;
 }
 
 /* ---------- non-blocking spawn queue ---------- */
@@ -926,13 +941,14 @@ static void pend_tick(void) {
   s_pend_n = n;
 }
 
+/* v13: lift pickup a bit above ground so it is visible and pickable */
 static int spawn_pickup(uint32_t hash, float dx, float dy, int amount) {
   if (!get_pos()) return 0;
-  uint64_t a[11] = { hash, FB(PX + dx), FB(PY + dy), FB(PZ), 0,
+  uint64_t a[11] = { hash, FB(PX + dx), FB(PY + dy), FB(PZ + 0.35f), 0,
                      (uint64_t)(uint32_t)amount, 0, 1, 0, 0, 0 };
   int h = (int)ocall(OL_CREATE_AMBIENT_PICKUP, a, 11);
   if (!h) {
-    uint64_t b[10] = { hash, FB(PX + dx), FB(PY + dy), FB(PZ), 0, 0, 0, 0, 0, 0 };
+    uint64_t b[10] = { hash, FB(PX + dx), FB(PY + dy), FB(PZ + 0.35f), 0, 0, 0, 0, 0, 0 };
     h = (int)ocall(OL_CREATE_PICKUP, b, 10);
   }
   if (h && ol_objs_n < 96) ol_objs[ol_objs_n++] = h;
@@ -1083,9 +1099,10 @@ void ol_init(uint64_t base, int is_eu) {
   memset(ol_ok, 0, sizeof ol_ok);
 }
 
-/* ---------- command table ---------- */
+/* ---------- command table (order matters: categories are ranges) ---------- */
 static void build_cmd_table(void) {
   static const PatchCmd t[] = {
+    /* PLAYER 0..14 */
     { "God Mode",               0, &g_ps.god,            0 },
     { "Never Wanted",           0, &g_ps.never_wanted,   0 },
     { "Super Run",              0, &g_ps.super_run,      0 },
@@ -1101,6 +1118,7 @@ static void build_cmd_table(void) {
     { "Clean Player",           1, 0, act_clean },
     { "Self Kill",              1, 0, act_kill_self },
     { "Horse Bonding Max",      1, 0, act_bond },
+    /* WEAPONS 15..28 */
     { "Infinite Ammo",          0, &g_ps.inf_ammo,       0 },
     { "One Hit Kill",           0, &g_ps.one_hit,        0 },
     { "Teleport Gun",           0, &g_ps.tp_gun,         0 },
@@ -1115,10 +1133,12 @@ static void build_cmd_table(void) {
     { "Dual Wield ON",          1, 0, act_dual_on },
     { "Dual Wield OFF",         1, 0, act_dual_off },
     { "Take All Weapons",       1, 0, act_take_weapons },
+    /* HORSE 29..32 */
     { "Horse God",              0, &g_ps.h_god,          0 },
     { "Horse Infinite Stamina", 0, &g_ps.h_stamina,      0 },
     { "Horse Invisible",        0, &g_ps.h_invis,        0 },
     { "Horse Super Run",        0, &g_ps.h_run,          0 },
+    /* WORLD 33..45 */
     { "Freeze Time",            0, &g_ps.freeze_time,    0 },
     { "Freeze Weather",         0, &g_ps.freeze_weather, 0 },
     { "Add Money (step)",       1, 0, act_money },
@@ -1132,6 +1152,7 @@ static void build_cmd_table(void) {
     { "Time: Night 22:00",      1, 0, act_t_night },
     { "Time: Noon 12:00",       1, 0, act_t_noon },
     { "Time: Dawn 06:00",       1, 0, act_t_dawn },
+    /* ONLINE 46..60 */
     { "* Loot Chest",           1, 0, ol_loot },
     { "Money Bag x1",           1, 0, ol_money1 },
     { "Money Step",             1, 0, ol_money_step },
@@ -1224,7 +1245,7 @@ static void notify(const char *fmt, ...) {
 
 static uint32_t read_buttons(void) {
   uint32_t b = 0;
-  if (!g_ok[N_IS_CONTROL_PRESSED]) return 0;     /* never call an unresolved native */
+  if (!g_ok[N_IS_CONTROL_PRESSED]) return 0;
   if (patches_ctrl_p(0x17BEC168u)) b |= B_R1;
   if (patches_ctrl_p(0x156F7119u)) b |= B_CIRCLE;
   if (patches_ctrl_p(0x6319DB71u)) b |= B_UP;
@@ -1236,19 +1257,85 @@ static uint32_t read_buttons(void) {
   return b;
 }
 
-/* ---------- menu ---------- */
-static int s_open = 0, s_sel = 0, s_combo = 0;
-static uint32_t s_prev = 0;
+/* ================== DRAWN MENU (ACE-High style) ================== */
+/* colors are 0xRRGGBBAA */
+#define C_TITLE  0xFFFFFFFFu
+#define C_ITEM   0xD6D6D6ECu
+#define C_DIM    0x9C9C9CBEu
+#define C_RED    0xBE1D1DFFu
+#define C_REDSEL 0xA81A1AE0u
+#define C_PANEL  0x06060AE8u
+#define C_STRIP  0x141418FFu
+#define C_ON     0x8CE68CFFu
+#define C_RUN    0xE0C179FFu
 
-static void say_sel(void) {
-  if (g_cmd_n <= 0) return;
+static void ui_text(float x, float y, float sc, uint32_t rgba, const char *s) {
+  if (!g_ok[N_BG_TEXT] || !s) return;
+  if (g_ok[N_BG_SCALE]) { uint64_t b[2] = { F(sc), F(sc) }; call_nat(N_BG_SCALE, b, 2); }
+  if (g_ok[N_BG_COLOR]) {
+    uint64_t c[4] = { (uint64_t)((rgba >> 24) & 0xFFu), (uint64_t)((rgba >> 16) & 0xFFu),
+                      (uint64_t)((rgba >> 8) & 0xFFu),  (uint64_t)(rgba & 0xFFu) };
+    call_nat(N_BG_COLOR, c, 4);
+  }
+  const char *use = s;
+  if (g_ok[N_VAR_STR]) {
+    uint64_t va[3] = { 10u, (uint64_t)(uintptr_t)"LITERAL_STRING", (uint64_t)(uintptr_t)s };
+    uint64_t r = call_nat(N_VAR_STR, va, 3);
+    if (r) use = (const char *)(uintptr_t)r;
+  }
+  uint64_t a[3] = { (uint64_t)(uintptr_t)use, F(x), F(y) };
+  call_nat(N_BG_TEXT, a, 3);
+}
+/* top-left coords → DRAW_RECT takes the center */
+static void ui_rect(float x, float y, float w, float h, uint32_t rgba) {
+  if (!g_ok[N_DRAW_RECT]) return;
+  uint64_t a[10] = { F(x + w * 0.5f), F(y + h * 0.5f), F(w), F(h),
+    (uint64_t)((rgba >> 24) & 0xFFu), (uint64_t)((rgba >> 16) & 0xFFu),
+    (uint64_t)((rgba >> 8) & 0xFFu),  (uint64_t)(rgba & 0xFFu), 0, 0 };
+  call_nat(N_DRAW_RECT, a, 10);
+}
+
+static int ui_ready(void) { return g_ok[N_BG_TEXT] ? 1 : 0; }
+
+typedef struct { const char *name; int first, last; } Cat;
+#define NCAT 5
+static const Cat CATS[NCAT] = {
+  { "PLAYER",  0, 14 },
+  { "WEAPONS", 15, 28 },
+  { "HORSE",   29, 32 },
+  { "WORLD",   33, 45 },
+  { "ONLINE",  46, 60 },
+};
+
+#define UI_X    0.032f
+#define UI_Y    0.050f
+#define UI_W    0.250f
+#define H_HDR   0.050f
+#define H_TAB   0.028f
+#define H_ROW   0.0300f
+#define ROW_VIS 11
+#define H_FTR   0.034f
+
+static int      s_open = 0, s_cat = 0, s_sel = 0, s_scroll = 0, s_combo = 0;
+static uint32_t s_prev = 0;
+static char     s_toast[56];
+static int      s_toast_f = 0;
+
+static void toast(const char *t) {
+  int i = 0; if (!t) t = "";
+  while (t[i] && i < (int)sizeof s_toast - 1) { s_toast[i] = t[i]; i++; }
+  s_toast[i] = 0; s_toast_f = 100;
+}
+static void say_cur(void) {
+  if (ui_ready() || !g_cmd_n) return;
   if (s_sel < 0 || s_sel >= g_cmd_n) s_sel = 0;
-  notify("%d/%d > %s", s_sel + 1, g_cmd_n, g_cmd[s_sel].name ? g_cmd[s_sel].name : "?");
+  const PatchCmd *c = &g_cmd[s_sel];
+  notify("%s : %s", c->name ? c->name : "?",
+         c->kind == 0 ? ((c->flag && *c->flag) ? "ON" : "OFF") : "EXEC");
 }
 
 static void menu_frame(uint32_t b) {
   if (g_cmd_n <= 0) return;
-  if (s_sel < 0 || s_sel >= g_cmd_n) s_sel = 0;
   uint32_t jp = b & ~s_prev;
   s_prev = b;
 
@@ -1257,25 +1344,123 @@ static void menu_frame(uint32_t b) {
   if (combo && !s_combo) {
     s_combo = 1;
     s_open = !s_open;
-    if (s_open) say_sel();
-    else notify("MENU OFF");
+    if (s_open) {
+      const Cat *ct = &CATS[s_cat];
+      if (s_sel < ct->first || s_sel > ct->last) s_sel = ct->first;
+      s_scroll = 0;
+      toast("MENU OPEN");
+      say_cur();
+    } else toast("MENU CLOSED");
     return;
   }
   s_combo = combo;
   if (!s_open) return;
 
-  int step = (b & B_L1) ? 10 : 1;
-  if (jp & B_DOWN)       { s_sel = (s_sel + step) % g_cmd_n; say_sel(); }
-  else if (jp & B_UP)    { s_sel = (s_sel + g_cmd_n - (step % g_cmd_n)) % g_cmd_n; say_sel(); }
-  else if (jp & B_RIGHT) { s_sel = (s_sel + step) % g_cmd_n; say_sel(); }
-  else if (jp & B_LEFT)  { s_sel = (s_sel + g_cmd_n - (step % g_cmd_n)) % g_cmd_n; say_sel(); }
+  const Cat *ct = &CATS[s_cat];
+  int step = (b & B_L1) ? 5 : 1;
+  if (jp & B_DOWN)       { s_sel += step; if (s_sel > ct->last) s_sel = ct->first; say_cur(); }
+  else if (jp & B_UP)    { s_sel -= step; if (s_sel < ct->first) s_sel = ct->last; say_cur(); }
+  else if (jp & B_RIGHT) { s_cat = (s_cat + 1) % NCAT; s_sel = CATS[s_cat].first; s_scroll = 0; toast(CATS[s_cat].name); say_cur(); }
+  else if (jp & B_LEFT)  { s_cat = (s_cat + NCAT - 1) % NCAT; s_sel = CATS[s_cat].first; s_scroll = 0; toast(CATS[s_cat].name); say_cur(); }
   else if (jp & B_CROSS) {
-    patches_activate(s_sel);
-    if (g_cmd[s_sel].kind == 0 && g_cmd[s_sel].flag)
-      notify("%s : %s", g_cmd[s_sel].name, *g_cmd[s_sel].flag ? "ON" : "OFF");
-    else
-      notify("OK %s", g_cmd[s_sel].name);
-  } else if (jp & B_CIRCLE) { s_open = 0; notify("MENU OFF"); }
+    if (s_sel >= 0 && s_sel < g_cmd_n) {
+      patches_activate(s_sel);
+      char t[48]; int p = 0;
+      p = s_n(t, (int)sizeof t, p, g_cmd[s_sel].name ? g_cmd[s_sel].name : "?");
+      p = s_n(t, (int)sizeof t, p, "  ");
+      p = s_n(t, (int)sizeof t, p, g_cmd[s_sel].kind == 0
+               ? ((g_cmd[s_sel].flag && *g_cmd[s_sel].flag) ? "ON" : "OFF") : "RUN");
+      t[p] = 0;
+      toast(t);
+      if (!ui_ready()) notify("%s", t);
+    }
+  } else if (jp & B_CIRCLE) { s_open = 0; toast("MENU CLOSED"); }
+}
+
+static void ui_render(void) {
+  if (s_toast_f > 0) s_toast_f--;
+  if (!ui_ready() || !g_cmd_n) return;
+
+  if (!s_open) {
+    ui_rect(UI_X, 0.952f, 0.150f, 0.030f, 0x00000090u);
+    ui_text(UI_X + 0.008f, 0.957f, 0.24f, 0xD8D8D8C8u, "RDR2 MENU  R1+O");
+    return;
+  }
+
+  const Cat *ct = &CATS[s_cat];
+  int count = ct->last - ct->first + 1;
+  if (s_sel < ct->first) s_sel = ct->first;
+  if (s_sel > ct->last)  s_sel = ct->last;
+  if (s_sel < ct->first + s_scroll) s_scroll = s_sel - ct->first;
+  if (s_sel >= ct->first + s_scroll + ROW_VIS) s_scroll = s_sel - ct->first - ROW_VIS + 1;
+  if (s_scroll > count - ROW_VIS) s_scroll = count > ROW_VIS ? count - ROW_VIS : 0;
+  if (s_scroll < 0) s_scroll = 0;
+
+  const float x = UI_X, y = UI_Y, w = UI_W;
+  int vis = count < ROW_VIS ? count : ROW_VIS;
+  float h_list = H_ROW * (float)vis;
+  float h_all  = H_HDR + H_TAB + h_list + H_FTR + 0.008f;
+
+  ui_rect(x, y, w, h_all, C_PANEL);
+  ui_rect(x, y, w, H_HDR, C_RED);
+  ui_rect(x, y + H_HDR, w, H_TAB, C_STRIP);
+  ui_rect(x, y + H_HDR + H_TAB, w, 0.0020f, 0xD03030FFu);
+
+  ui_text(x + 0.012f, y + 0.010f, 0.50f, C_TITLE, "RDR2 MENU");
+
+  { char b[32]; int p = 0;
+    p = s_n(b, (int)sizeof b, p, ct->name);
+    p = s_n(b, (int)sizeof b, p, "  ");
+    p = s_u(b, (int)sizeof b, p, (unsigned long long)(s_sel - ct->first + 1), 10, 0);
+    p = s_n(b, (int)sizeof b, p, "/");
+    p = s_u(b, (int)sizeof b, p, (unsigned long long)count, 10, 0);
+    b[p] = 0;
+    ui_text(x + w - 0.082f, y + 0.016f, 0.27f, 0xFFE3E3FFu, b); }
+
+  ui_text(x + 0.008f, y + H_HDR + 0.003f, 0.26f, 0xFF4B4BFFu, "<");
+  ui_text(x + w - 0.017f, y + H_HDR + 0.003f, 0.26f, 0xFF4B4BFFu, ">");
+  { char b[32]; int p = 0;
+    p = s_n(b, (int)sizeof b, p, "[ ");
+    p = s_n(b, (int)sizeof b, p, ct->name);
+    p = s_n(b, (int)sizeof b, p, " ]");
+    b[p] = 0;
+    ui_text(x + 0.024f, y + H_HDR + 0.003f, 0.26f, 0xEAEAEAFFu, b); }
+  { char b[16]; int p = 0;
+    p = s_u(b, (int)sizeof b, p, (unsigned long long)(s_cat + 1), 10, 0);
+    p = s_n(b, (int)sizeof b, p, "/");
+    p = s_u(b, (int)sizeof b, p, (unsigned long long)NCAT, 10, 0);
+    b[p] = 0;
+    ui_text(x + w - 0.047f, y + H_HDR + 0.004f, 0.23f, C_DIM, b); }
+
+  float ry = y + H_HDR + H_TAB + 0.007f;
+  for (int i = 0; i < vis; i++) {
+    int idx = ct->first + s_scroll + i;
+    if (idx > ct->last) break;
+    const PatchCmd *c = &g_cmd[idx];
+    int sel = (idx == s_sel);
+    if (sel) ui_rect(x + 0.003f, ry, w - 0.006f, H_ROW - 0.004f, C_REDSEL);
+    ui_text(x + 0.012f, ry, 0.29f, sel ? 0xFFFFFFFFu : C_ITEM, c->name ? c->name : "?");
+    const char *st = (c->kind == 0) ? ((c->flag && *c->flag) ? "ON" : "OFF") : "RUN";
+    uint32_t sc = (c->kind == 0) ? ((c->flag && *c->flag) ? C_ON : 0x8C8C8CB4u) : C_RUN;
+    ui_text(x + w - 0.042f, ry, 0.26f, sel ? sc : ((c->kind == 0 && c->flag && *c->flag) ? C_ON : 0x9A9A9AB0u), st);
+    ry += H_ROW;
+  }
+  if (s_scroll > 0)
+    ui_text(x + w - 0.014f, y + H_HDR + H_TAB + 0.002f, 0.22f, 0xEAEAEAFFu, "^");
+  if (s_scroll + vis < count)
+    ui_text(x + w - 0.014f, ry - H_ROW + 0.004f, 0.22f, 0xEAEAEAFFu, "v");
+
+  { float fy = y + H_HDR + H_TAB + h_list + 0.007f;
+    char b[48]; int p = 0;
+    p = s_n(b, (int)sizeof b, p, g_cmd[s_sel].kind == 0 ? "X toggle   " : "X run      ");
+    p = s_n(b, (int)sizeof b, p, "O close   L1 x5   < > cat");
+    b[p] = 0;
+    ui_text(x + 0.010f, fy, 0.22f, C_DIM, b);
+    if (s_toast_f > 0 && s_toast[0]) {
+      ui_rect(x, fy + 0.030f, w, 0.028f, 0x000000B4u);
+      ui_text(x + 0.010f, fy + 0.033f, 0.25f, C_RUN, s_toast);
+    }
+  }
 }
 
 /* raw file poll: no stdio */
@@ -1302,18 +1487,19 @@ static void cmd_poll(void) {
     if (lp < (int)sizeof line - 1) line[lp++] = c;
   }
   unlink(F_CMD);
-  if (acted) notify("%s", patches_msg());
+  if (acted) { notify("%s", patches_msg()); toast(patches_msg()); }
 }
 
 static void dump_cmds(void) {
   mkdir(DIR_CFG, 0777);
   FILE *f = fopen(F_LIST, "w");
   if (!f) return;
-  fprintf(f, "# rdr2menu v12 - %d cmds\n", g_cmd_n);
+  fprintf(f, "# rdr2menu v13 - %d cmds / %d cats\n", g_cmd_n, NCAT);
   fprintf(f, "# natives ok=%d/%d rejected=%d online=%d/%d layout=%d argc@%u args@%u\n",
           g_resolved, N_COUNT, g_rejected, ol_found(), OL_COUNT, g_layout, g_off_argc, g_off_args);
-  fprintf(f, "# controls: R1+O (or UP+DOWN) open | dpad nav | X run/toggle | O close\n");
-  fprintf(f, "# safety: without %s the plugin only logs stage0..3 (no menu, no tick)\n", F_ARM);
+  fprintf(f, "# ui display=%d scale=%d color=%d rect=%d varstr=%d\n",
+          g_ok[N_BG_TEXT], g_ok[N_BG_SCALE], g_ok[N_BG_COLOR], g_ok[N_DRAW_RECT], g_ok[N_VAR_STR]);
+  fprintf(f, "# controls: R1+O (or UP+DOWN) open | UP/DOWN | L1 x5 | LEFT/RIGHT cat | X run | O close\n");
   fprintf(f, "# unresolved/rejected native ids:");
   for (int i = 0; i < N_COUNT; i++) if (!g_ok[i]) fprintf(f, " %d", i);
   fprintf(f, "\n");
@@ -1353,22 +1539,32 @@ REALIGN static void hk_native(void *ctx) {
     if (g_stage == 2) { int ped = cur_ped(); klogf("stage2 ped=%d ex=%d", ped, ent_exists(ped)); g_stage = 3; break; }
     if (g_stage == 3) { uint32_t b = read_buttons(); klogf("stage3 btn=%x", b); g_stage = 4; break; }
 
-    /* v12 gate: nothing that writes to the game runs until /data/RDR2Menu/arm exists */
+    /* v13: auto-arm (no file needed). safe = hold off, arm = instant. */
     if (!g_armed) {
-      if ((hk_ticks % 60) == 0) {
-        int fd = open(F_ARM, O_RDONLY);
-        if (fd >= 0) { close(fd); g_armed = 1; klogf("ARMED tick=%u", hk_ticks); }
+      int fd = open(F_ARM, O_RDONLY);
+      if (fd >= 0) { close(fd); g_armed = 1; klogf("ARMED by file tick=%u", hk_ticks); }
+      else if (hk_ticks >= 240) {
+        int sd = open(F_SAFE, O_RDONLY);
+        if (sd >= 0) { close(sd); }
+        else { g_armed = 1; klogf("AUTO-ARM tick=%u", hk_ticks); }
       }
-      if ((hk_ticks % 120) == 60)
-        klogf("hook stable tick=%u - create %s to enable menu", hk_ticks, F_ARM);
-      break;
+      if (!g_armed) {
+        if (hk_ticks == 60 || hk_ticks == 150 || hk_ticks == 225 || (hk_ticks % 600) == 0)
+          klogf("stable tick=%u (auto-arm at 240; %s holds it off)", hk_ticks, F_SAFE);
+        break;
+      }
     }
 
-    if (g_stage == 4) { uint32_t b = read_buttons(); klogf("stage4 menu btn=%x", b); menu_frame(b); g_stage = 5; break; }
+    if (g_stage == 4) { uint32_t b = read_buttons(); klogf("stage4 menu btn=%x", b); menu_frame(b); ui_render(); g_stage = 5; break; }
     if (g_stage == 5) { klogf("stage5 tick"); patches_tick(); klogf("stage5 ok"); g_stage = 6; break; }
 
-    if (!g_hook_live) { g_hook_live = 1; klogf("LIVE kind=%d calls=%u", g_hook_kind, hk_calls); }
+    if (!g_hook_live) {
+      g_hook_live = 1;
+      klogf("LIVE kind=%d calls=%u ui=%d", g_hook_kind, hk_calls, ui_ready());
+      notify(ui_ready() ? "rdr2menu LIVE - R1+O" : "rdr2menu LIVE - see last.log");
+    }
     menu_frame(read_buttons());
+    ui_render();
     patches_tick();
     if ((hk_ticks % 60) == 0) cmd_poll();
   } while (0);
@@ -1405,7 +1601,7 @@ static int init_all(void) {
     if (d >= 0) { close(d); klogf("disabled by %s - no hook installed", F_OFF); return 0; } }
 
   build_cmd_table();
-  klogf("init v12 base=%llx eu=%d ver=%s tid=%s",
+  klogf("init v13 base=%llx eu=%d ver=%s tid=%s",
         (unsigned long long)pi.base_address, is_eu, pi.version, pi.titleid);
   patches_init(pi.base_address, is_eu);
   dump_cmds();
@@ -1414,7 +1610,7 @@ static int init_all(void) {
   int cand[4] = { N_GET_FRAME_COUNT, N_WAIT, N_PLAYER_PED_ID, N_GET_PLAYER_PED };
   int ok = 0;
   for (int i = 0; i < 4 && !ok; i++) ok = hk_try_install(cand[i]);
-  if (ok) notify("hook OK - see last.log");
+  if (ok) notify("hook OK - loading menu...");
   else    notify("rdr2menu: hook FAILED - see last.log");
   return ok ? 0 : -1;
 }
