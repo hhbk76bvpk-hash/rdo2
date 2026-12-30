@@ -1,5 +1,6 @@
-/* rdr2menu v18 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
+/* rdr2menu v18b — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
    CATALINA black submenu menu
+   v18b: build fix — PK_AMMO_REV in ol_treasure (+ PK_AMMO_REVOLVER alias).
    v18: menu keys read via IS_DISABLED_CONTROL_PRESSED (works on foot + horse),
         camera/movement NOT blocked while menu open, slower nav, big centered
         Arabic title (shadow + thin stroke), English label removed. */
@@ -40,9 +41,9 @@
 #define TITLE_AR "\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBB\xB4\xEF\xBB\xA0\xEF\xBA\x97\xEF\xBA\x8E\xEF\xBB\x9B"
 
 attr_public const char *g_pluginName    = "rdr2menu";
-attr_public const char *g_pluginDesc    = "CATALINA menu - v18 (free camera + slower nav + big title)";
+attr_public const char *g_pluginDesc    = "CATALINA menu - v18b (build fix)";
 attr_public const char *g_pluginAuth    = "Unrestricted";
-attr_public uint32_t    g_pluginVersion = 0x00120000u;
+attr_public uint32_t    g_pluginVersion = 0x00120100u;
 
 /* ---------- tiny formatter + raw logger ---------- */
 static int s_n(char *d, int cap, int p, const char *s) {
@@ -841,6 +842,8 @@ static const uint64_t OL_HASH[OL_COUNT] = {
 #define PK_AMMO_SHOTGUN  0x77F3F2DDu
 #define PK_AMMO_REPEATER 0x1DA6BABAu
 #define PK_AMMO_ARROW    0xED1D97D9u
+/* v18b: alias so both names compile */
+#define PK_AMMO_REVOLVER PK_AMMO_REV
 
 static const uint32_t PK_WEAPONS[] = {
   0x7529BF7Du, 0xA1056434u, 0x7DF5564Du, 0x19415C3Eu, 0x0902CD97u, 0x93B44132u,
@@ -1209,7 +1212,7 @@ void ol_treasure(void) {
     pq_add(PK_MONEY, 0, 10000, dx, dy);
     ok++;
   }
-  pq_add(PK_AMMO_REVOLVER, joaat("s_pickup_goldbar02x"), 50, 2.9f, 0.0f);
+  pq_add(PK_AMMO_REV, joaat("s_pickup_goldbar02x"), 50, 2.9f, 0.0f);   /* v18b: was PK_AMMO_REVOLVER */
   spawn_pickup(PK_HEALTH, 1.9f, 1.4f, 0);
   snprintf(o_msg, sizeof o_msg, "Treasure chest x%d queued", ok);
   klogf("treasure queued x=%d y=%d", (int)PX, (int)PY);
@@ -1977,7 +1980,7 @@ static void dump_cmds(void) {
   mkdir(DIR_CFG, 0777);
   FILE *f = fopen(F_LIST, "w");
   if (!f) return;
-  fprintf(f, "# CATALINA menu v18 - %d cmds / %d cats\n", g_cmd_n, NCAT);
+  fprintf(f, "# CATALINA menu v18b - %d cmds / %d cats\n", g_cmd_n, NCAT);
   fprintf(f, "# natives ok=%d/%d rejected=%d online=%d/%d layout=%d argc@%u args@%u\n",
           g_resolved, N_COUNT, g_rejected, ol_found(), OL_COUNT, g_layout, g_off_argc, g_off_args);
   fprintf(f, "# ui display=%d scale=%d color=%d rect=%d varstr=%d model=%d anim=%d\n",
@@ -2059,7 +2062,7 @@ REALIGN static void hk_native(void *ctx) {
 
     if (!g_hook_live) {
       g_hook_live = 1;
-      klogf("LIVE v18 kind=%d calls=%u ui=%d cats=%d cmds=%d blk=%d rawinput=%d world=%d",
+      klogf("LIVE v18b kind=%d calls=%u ui=%d cats=%d cmds=%d blk=%d rawinput=%d world=%d",
             g_hook_kind, hk_calls, ui_ready(), NCAT, g_cmd_n, g_blk_n,
             g_ok[N_IS_DIS_CTRL_PRESSED], g_ok[N_CREATE_OBJ]);
       notify(ui_ready() ? "CATALINA LIVE - R1+O" : "CATALINA LIVE - see last.log");
@@ -2105,7 +2108,7 @@ static int init_all(void) {
 
   build_block_list();
   build_cmd_table();
-  klogf("init v18 base=%llx eu=%d ver=%s tid=%s",
+  klogf("init v18b base=%llx eu=%d ver=%s tid=%s",
         (unsigned long long)pi.base_address, is_eu, pi.version, pi.titleid);
   patches_init(pi.base_address, is_eu);
   dump_cmds();
