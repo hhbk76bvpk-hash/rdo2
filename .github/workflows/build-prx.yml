@@ -27,21 +27,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld llvm make git curl
 
-      - name: cache tarball + sdk
+      - name: cache tarball + sdk (v4 = official toolchain)
         uses: actions/cache@v4
         with:
           path: |
             .tc
             SDK
-          key: ps4-sdk-${{ runner.os }}-v3
+          key: ps4-sdk-${{ runner.os }}-v4
 
       - name: build
         id: build
         run: |
           set -o pipefail
           bash build.sh 2>&1 | tee build.log
-          FIRST="$(grep -m1 'error:' compile.log 2>/dev/null || true)"
-          if [ -n "$FIRST" ]; then echo "::error title=clang::$FIRST"; fi
+          [ -f compile.log ] && { FIRST="$(grep -m1 'error:' compile.log || true)"; [ -n "$FIRST" ] && echo "::error title=clang::$FIRST"; } || true
           tail -n 15 build.log
 
       - name: summary
@@ -50,7 +49,7 @@ jobs:
           {
             echo "### rdr2menu build — run ${{ github.run_number }}"
             echo '```'
-            grep -m 20 -E 'error:|BUILD FAILED|missing|link ok' build.log 2>/dev/null || tail -n 40 build.log 2>/dev/null || echo "no build.log"
+            grep -m 25 -E 'error:|BUILD FAILED|missing|link ok|DONE' build.log 2>/dev/null || tail -n 40 build.log 2>/dev/null || echo "no build.log"
             echo '```'
             echo "### tail"
             echo '```'
