@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+\#!/usr/bin/env bash
 # rdr2menu builder v6 — نفس وصفة cowboy-menu: مكتبات PS4 الحقيقية + libGoldHEN_Hook
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,7 +42,7 @@ cp -f "$SDK/build/crtprx.o" "$TC/lib/crtprx.o"
 
 step "[4/6] compile source/rdr2menu.c"
 rm -rf build && mkdir -p build bin
-clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -O2 \
+clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -mstackrealign -fno-strict-aliasing -c -O2 \
   -isysroot "$TC" -isystem "$TC/include" -isystem "$TC/include/GoldHEN" \
   -Isource -o build/rdr2menu.o source/rdr2menu.c > compile.log 2>&1 \
   || { cat compile.log; die "compile error"; }
