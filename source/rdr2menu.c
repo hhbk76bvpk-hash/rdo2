@@ -1,9 +1,8 @@
-/* rdr2menu v18b — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
+/* rdr2menu v19 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
    CATALINA black submenu menu
-   v18b: build fix — PK_AMMO_REV in ol_treasure (+ PK_AMMO_REVOLVER alias).
-   v18: menu keys read via IS_DISABLED_CONTROL_PRESSED (works on foot + horse),
-        camera/movement NOT blocked while menu open, slower nav, big centered
-        Arabic title (shadow + thin stroke), English label removed. */
+   v19: real RedM legendary models (mp_a_c_*), working model change (p2=0,
+        retry x4), collector gives money+xp instantly, chest opens on approach
+        and drops gold, wider online native resolver, spawn logs. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -41,9 +40,9 @@
 #define TITLE_AR "\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBB\xB4\xEF\xBB\xA0\xEF\xBA\x97\xEF\xBA\x8E\xEF\xBB\x9B"
 
 attr_public const char *g_pluginName    = "rdr2menu";
-attr_public const char *g_pluginDesc    = "CATALINA menu - v18b (build fix)";
+attr_public const char *g_pluginDesc    = "CATALINA menu - v19 (legendary + collector + chest)";
 attr_public const char *g_pluginAuth    = "Unrestricted";
-attr_public uint32_t    g_pluginVersion = 0x00120100u;
+attr_public uint32_t    g_pluginVersion = 0x00130000u;
 
 /* ---------- tiny formatter + raw logger ---------- */
 static int s_n(char *d, int cap, int p, const char *s) {
@@ -120,6 +119,7 @@ static void ol_scan_chunk(uint64_t base, uint64_t off, const uint8_t *buf, uint3
 static int  ol_found(void);
 static int  ol_active(void);
 static int  ol_validate(void);
+static void stat_add(uint32_t stat, int v);
 
 /* ---------- categories ---------- */
 enum { C_PLAYER, C_WEAPONS, C_HORSE, C_WORLD, C_ONLINE, C_LEGEND, C_COLLECT, C_MODEL, C_ANIM, NCAT };
@@ -178,7 +178,7 @@ enum {
   N_BG_TEXT, N_BG_SCALE, N_BG_COLOR, N_DRAW_RECT, N_VAR_STR,
   N_TASK_PLAY_ANIM, N_SET_PLAYER_MODEL,
   N_GROUND_Z, N_CREATE_OBJ, N_PLACE_GROUND, N_SET_OBJ_TGT,
-  N_IS_DIS_CTRL_PRESSED,                       /* v18: IS_DISABLED_CONTROL_PRESSED */
+  N_IS_DIS_CTRL_PRESSED,
   N_COUNT
 };
 
@@ -278,7 +278,7 @@ static const Nat g_tab[N_COUNT] = {
   [N_CREATE_OBJ]                       = { 0x9A294B2138ABB884ULL, 0 },
   [N_PLACE_GROUND]                     = { 0x58A850EAEE20FAA3ULL, 0 },
   [N_SET_OBJ_TGT]                      = { 0x8A7391690F5AFD81ULL, 0 },
-  [N_IS_DIS_CTRL_PRESSED]              = { 0xE2587F8CBBD87B1DULL, 0 },  /* IS_DISABLED_CONTROL_PRESSED */
+  [N_IS_DIS_CTRL_PRESSED]              = { 0xE2587F8CBBD87B1DULL, 0 },
 };
 
 static uint64_t g_addr[N_COUNT];
@@ -432,7 +432,6 @@ int  patches_ctrl_p(uint32_t c)    { return (int)n2(N_IS_CONTROL_PRESSED, 0, c);
 int  patches_ctrl_just(uint32_t c) { return (int)n2(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, c); }
 void patches_block_ctrl(uint32_t c){ n3(N_DISABLE_CONTROL_ACTION, 0, c, 1); n2(N_SET_INPUT_EXCLUSIVE, 0, c); }
 
-/* v18: read raw key state — returns TRUE even if the game action is disabled */
 static int ctrl_raw(uint32_t c) {
   if (g_ok[N_IS_DIS_CTRL_PRESSED]) return (int)n2(N_IS_DIS_CTRL_PRESSED, 0, c);
   return (int)n2(N_IS_CONTROL_PRESSED, 0, c);
@@ -833,6 +832,7 @@ static const uint64_t OL_HASH[OL_COUNT] = {
   [OL_STAT_INCREMENT_INT]    = 0x6A0184E904CDF25EULL,
   [OL_STAT_SET_INT]          = 0xA4DDF5DF95E65EEEULL,
 };
+static uint32_t OL_LO[OL_COUNT];
 
 #define PK_MONEY         0xFE18F3AFu
 #define PK_HEALTH        0x8F707C18u
@@ -842,7 +842,6 @@ static const uint64_t OL_HASH[OL_COUNT] = {
 #define PK_AMMO_SHOTGUN  0x77F3F2DDu
 #define PK_AMMO_REPEATER 0x1DA6BABAu
 #define PK_AMMO_ARROW    0xED1D97D9u
-/* v18b: alias so both names compile */
 #define PK_AMMO_REVOLVER PK_AMMO_REV
 
 static const uint32_t PK_WEAPONS[] = {
@@ -878,6 +877,8 @@ int             ol_rain_on = 0, ol_xploop_on = 0, ol_xpstat_on = 0;
 static int      ol_peds[48], ol_peds_n = 0;
 static int      ol_objs[128], ol_objs_n = 0;
 static int      ol_chest[8], ol_chest_n = 0;
+static float    s_cx = 0, s_cy = 0, s_cz = 0;
+static int      s_chest_armed = 0, s_chest_open = 0, s_chest_age = 0;
 static float    PX, PY, PZ;
 static char     o_msg[96];
 static char     p_msg[96];
@@ -907,13 +908,13 @@ static uint32_t joaat(const char *s) {
   return h;
 }
 
-/* ---------- v18: controls blocked while menu open (NO move/look) ---------- */
+/* ---------- controls blocked while menu open (NO move/look) ---------- */
 #define N_BLK 10
 static uint32_t g_blk[N_BLK];
 static int      g_blk_n = 0;
 static void build_block_list(void) {
   static const char *nm[N_BLK] = {
-    "INPUT_FRONTEND_PAUSE",           /* pause / map */
+    "INPUT_FRONTEND_PAUSE",
     "INPUT_FRONTEND_PAUSE_ALTERNATE",
     "INPUT_ATTACK",
     "INPUT_AIM",
@@ -921,8 +922,8 @@ static void build_block_list(void) {
     "INPUT_JUMP",
     "INPUT_OPEN_SATCHEL_MENU",
     "INPUT_FRONTEND_MAP",
-    "INPUT_FRONTEND_ACCEPT",          /* X of the game (we read with raw poll) */
-    "INPUT_FRONTEND_CANCEL",          /* O of the game */
+    "INPUT_FRONTEND_ACCEPT",
+    "INPUT_FRONTEND_CANCEL",
   };
   g_blk_n = 0;
   for (int i = 0; i < N_BLK; i++) g_blk[g_blk_n++] = joaat(nm[i]);
@@ -1004,8 +1005,8 @@ static float ground_at(float x, float y, float z) {
   return z;
 }
 
-/* ---------- spawn queue (peds) ---------- */
-typedef struct { char nm[4][32]; int nn; uint32_t h; float dx, dy; int age, ci, wait; } PendSpawn;
+/* ---------- spawn queue (peds, up to 5 name candidates each) ---------- */
+typedef struct { char nm[5][32]; int nn; uint32_t h; float dx, dy; int age, ci, wait; } PendSpawn;
 static PendSpawn s_pend[16];
 static int s_pend_n = 0;
 
@@ -1019,7 +1020,7 @@ static void pend_add_names(const char *const *nm, int n, float dx, float dy) {
   if (s_pend_n >= 16 || n <= 0) return;
   PendSpawn *p = &s_pend[s_pend_n++];
   memset(p, 0, sizeof *p);
-  if (n > 4) n = 4;
+  if (n > 5) n = 5;
   for (int i = 0; i < n; i++) {
     const char *s = nm[i]; int k = 0;
     if (!s) break;
@@ -1035,29 +1036,42 @@ static void pend_tick(void) {
   int n = 0;
   for (int i = 0; i < s_pend_n; i++) {
     PendSpawn p = s_pend[i];
-    int done = 0;
-    if (p.h == 0 && p.nn > 0) {
+    /* pick next candidate name */
+    if (p.h == 0) {
+      if (p.nn <= 0) continue;
       if (p.ci < 0) p.ci = 0;
-      if (p.ci >= p.nn) continue;
+      if (p.ci >= p.nn) { klogf("ped none (%s)", p.nm[0]); continue; }
       p.h = joaat(p.nm[p.ci]);
       p.wait = 0;
+      o1(OL_REQUEST_MODEL, (uint64_t)p.h);
+      p.age++;
+      s_pend[n++] = p;
+      continue;
     }
-    if (p.h && p.wait == 0) o1(OL_REQUEST_MODEL, p.h);
     p.age++; p.wait++;
-    if (p.h && (int)o1(OL_HAS_MODEL_LOADED, p.h) && get_pos()) {
-      float x = PX + p.dx, y = PY + p.dy, z = ground_at(x, y, PZ) + 0.25f;
-      uint64_t a[9] = { p.h, F(x), F(y), F(z), F(0.0f), 0, 1, 0, 0 };
-      int ped = (int)ocall(OL_CREATE_PED, a, 9);
-      if (ped) {
-        uint64_t m[3] = { (uint32_t)ped, 1, 1 };
-        ocall(OL_SET_ENTITY_AS_MISSION, m, 3);
-        if (ol_peds_n < 48) ol_peds[ol_peds_n++] = ped;
-        done = 1;
+    if ((int)o1(OL_HAS_MODEL_LOADED, (uint64_t)p.h)) {
+      if (get_pos()) {
+        float x = PX + p.dx, y = PY + p.dy, z = ground_at(x, y, PZ) + 0.30f;
+        uint64_t a[9] = { (uint64_t)p.h, F(x), F(y), F(z), F(0.0f), 1, 1, 0, 0 };
+        int ped = (int)ocall(OL_CREATE_PED, a, 9);
+        if (ped) {
+          uint64_t m[3] = { (uint32_t)ped, 1, 1 };
+          ocall(OL_SET_ENTITY_AS_MISSION, m, 3);
+          if (ol_peds_n < 48) ol_peds[ol_peds_n++] = ped;
+          klogf("ped ok %d h=%x", ped, p.h);
+          continue;
+        }
+        if (p.wait == 1) klogf("ped create ret0 h=%x", p.h);
       }
+    } else if ((p.wait % 45) == 0) {
+      o1(OL_REQUEST_MODEL, (uint64_t)p.h);
     }
-    if (done) continue;
-    if (p.nn > 0 && p.wait > 45) { p.ci++; p.h = 0; if (p.ci >= p.nn) continue; }
-    if (p.age < 360) s_pend[n++] = p;
+    if (p.nn > 0 && p.wait > 240) {
+      klogf("ped miss %s h=%x", p.nm[p.ci], p.h);
+      p.ci++; p.h = 0; p.wait = 0;
+      if (p.ci >= p.nn) continue;
+    } else if (p.nn == 0 && p.age > 1200) continue;
+    s_pend[n++] = p;
   }
   s_pend_n = n;
 }
@@ -1069,10 +1083,6 @@ static int spawn_pickup_m(uint32_t hash, uint32_t model, int amount, float dx, f
   uint64_t a[11] = { (uint64_t)hash, F(x), F(y), F(z), 0, (uint64_t)(uint32_t)amount,
                      (uint64_t)model, 1, 0, 0, 0 };
   int h = (int)ocall(OL_CREATE_AMBIENT_PICKUP, a, 11);
-  if (!h) {
-    uint64_t b[10] = { (uint64_t)hash, F(x), F(y), F(z), 0, 0, 0, 0, 0, 0 };
-    h = (int)ocall(OL_CREATE_PICKUP, b, 10);
-  }
   if (!h && model) {
     uint64_t c[11] = { (uint64_t)hash, F(x), F(y), F(z), 0, (uint64_t)(uint32_t)amount, 0, 1, 0, 0, 0 };
     h = (int)ocall(OL_CREATE_AMBIENT_PICKUP, c, 11);
@@ -1132,7 +1142,9 @@ static void obj_tick(void) {
         if (g_ok[N_PLACE_GROUND]) { uint64_t b[2] = { (uint32_t)o, 0 }; call_nat(N_PLACE_GROUND, b, 2); }
         if (g_ok[N_SET_OBJ_TGT])  { uint64_t b[2] = { (uint32_t)o, 1 }; call_nat(N_SET_OBJ_TGT, b, 2); }
         if (ol_chest_n < 8) ol_chest[ol_chest_n++] = o;
-        klogf("obj spawned %d", o);
+        s_cx = x; s_cy = y; s_cz = z;
+        s_chest_armed = 1; s_chest_open = 0; s_chest_age = 0;
+        klogf("chest spawned %d", o);
         continue;
       }
     }
@@ -1145,11 +1157,44 @@ static void obj_tick(void) {
   s_objq_n = n;
 }
 
+/* ---------- v19 chest: walk up to it -> it opens and gold drops ---------- */
+static void chest_dump(void) {
+  int ok = 0;
+  static const char *const G[] = { "s_pickup_goldbar01x", "s_pickup_goldbar02x" };
+  for (int i = 0; i < 6; i++) {
+    float dx = RING[(i * 3) & 15][0] * 0.55f;
+    float dy = RING[(i * 3) & 15][1] * 0.55f;
+    pq_add(PK_MONEY, joaat(G[i & 1]), 25000, dx, dy);
+    ok++;
+  }
+  for (int i = 0; i < 4; i++) {
+    float dx = RING[(i * 3 + 1) & 15][0] * 0.90f;
+    float dy = RING[(i * 3 + 1) & 15][1] * 0.90f;
+    pq_add(PK_MONEY, 0, 10000, dx, dy);
+    ok++;
+  }
+  patches_money(75000);
+  stat_add(ST_XP, 300);
+  snprintf(o_msg, sizeof o_msg, "Chest opened +$75000");
+  klogf("chest opened x%d", ok);
+}
+static void chest_tick(void) {
+  if (!s_chest_armed || s_chest_open) return;
+  s_chest_age++;
+  if (!get_pos()) return;
+  float dx = PX - s_cx, dy = PY - s_cy;
+  if (dx * dx + dy * dy < 4.0f || s_chest_age > 420) {
+    s_chest_open = 1;
+    chest_dump();
+  }
+}
+
 static void kill_peds_quiet(void) {
   for (int i = 0; i < ol_peds_n; i++)
     if (ol_peds[i]) { uint64_t a[2] = { (uint32_t)ol_peds[i], 0 }; ocall(OL_SET_ENTITY_HEALTH, a, 2); }
 }
 
+/* ---------- v19 COLLECTOR: item + cash + xp, then visual prefabs ---------- */
 static void col_spawn_m(const char *const *nm, int n, int count, int value, const char *label) {
   if (!ol_base || !get_pos()) { ol_say("Collector: no coords"); return; }
   int q = 0;
@@ -1159,7 +1204,10 @@ static void col_spawn_m(const char *const *nm, int n, int count, int value, cons
     pq_add(PK_MONEY, m, value, dx, dy);
     q++;
   }
-  snprintf(o_msg, sizeof o_msg, "%s x%d queued", label, q);
+  patches_money(value * q);
+  stat_add(ST_XP, 25 * q);
+  snprintf(o_msg, sizeof o_msg, "%s x%d +$%d", label, q, value * q);
+  klogf("collector %s x%d cash=%d", label, q, value * q);
 }
 void ol_col_coins(void) {
   static const char *const N[] = { "p_coin01x", "p_coin02x", "s_pickup_coincup01x", "s_treasurecoins01x", "s_inv_coinpurse01x" };
@@ -1188,7 +1236,7 @@ void ol_col_eggs(void) {
 }
 void ol_col_full(void) {
   ol_col_coins(); ol_col_arrows(); ol_col_rings(); ol_col_jewel(); ol_col_cards();
-  ol_say("Collector full set queued");
+  ol_say("Collector full set +cash");
 }
 void ol_gold_pile(void) {
   static const char *const N[] = { "s_pickup_goldbar01x", "s_pickup_goldbar02x", "p_goldnugget01x" };
@@ -1198,24 +1246,9 @@ void ol_gold_pile(void) {
 void ol_treasure(void) {
   if (!ol_base || !get_pos()) { ol_say("Treasure: no coords"); return; }
   obj_add(joaat("p_chestmedburied01x"), joaat("p_chest03x"), 2.6f, 0.0f, 0.0f);
-  int ok = 0;
-  static const char *const G[] = { "s_pickup_goldbar01x", "s_pickup_goldbar02x" };
-  for (int i = 0; i < 6; i++) {
-    float dx = 2.4f + RING[(i * 3) & 15][0] * 0.6f;
-    float dy = RING[(i * 3) & 15][1] * 0.6f;
-    pq_add(PK_MONEY, joaat(G[i & 1]), 25000, dx, dy);
-    ok++;
-  }
-  for (int i = 0; i < 4; i++) {
-    float dx = 2.2f + RING[(i * 3 + 1) & 15][0] * 0.9f;
-    float dy = RING[(i * 3 + 1) & 15][1] * 0.9f;
-    pq_add(PK_MONEY, 0, 10000, dx, dy);
-    ok++;
-  }
-  pq_add(PK_AMMO_REV, joaat("s_pickup_goldbar02x"), 50, 2.9f, 0.0f);   /* v18b: was PK_AMMO_REVOLVER */
-  spawn_pickup(PK_HEALTH, 1.9f, 1.4f, 0);
-  snprintf(o_msg, sizeof o_msg, "Treasure chest x%d queued", ok);
-  klogf("treasure queued x=%d y=%d", (int)PX, (int)PY);
+  s_chest_armed = 0; s_chest_open = 0; s_chest_age = 0;
+  snprintf(o_msg, sizeof o_msg, "Chest placed - walk to it");
+  klogf("treasure chest queued");
 }
 
 void ol_loot(void) {
@@ -1262,6 +1295,7 @@ void ol_clear(void) {
                       ocall(OL_DELETE_OBJECT, a, 1); }
   ol_chest_n = 0;
   s_pend_n = 0; s_pq_n = 0; s_objq_n = 0;
+  s_chest_armed = 0; s_chest_open = 0;
   ol_say("Cleared spawned");
 }
 
@@ -1281,7 +1315,7 @@ void ol_gold_stat(void) { stat_add(ST_GOLD, 100);  ol_say("TOTAL_GOLD_EARNED +10
 
 static int ol_active(void) {
   return (ol_rain_on || ol_xploop_on || ol_xpstat_on || s_pend_n > 0 ||
-          s_pq_n > 0 || s_objq_n > 0) ? 1 : 0;
+          s_pq_n > 0 || s_objq_n > 0 || (s_chest_armed && !s_chest_open)) ? 1 : 0;
 }
 
 void ol_tick(void) {
@@ -1299,6 +1333,7 @@ void ol_tick(void) {
     pend_add(PED_DEER, RING[(xi * 5) & 15][0] * 2.6f, RING[(xi * 5) & 15][1] * 2.6f);
     xi = (xi + 1) % 3;
   }
+  chest_tick();
   pq_tick();
   obj_tick();
   pend_tick();
@@ -1358,6 +1393,23 @@ static void ol_scan_chunk(uint64_t base, uint64_t off, const uint8_t *buf, uint3
     }
   }
 }
+/* v19: wide fallback scan for any online hash still missing */
+static void ol_scan_wide(uint64_t base, uint64_t off, const uint8_t *buf, uint32_t len) {
+  for (uint32_t i = 0; i + 8 < len; i++) {
+    uint32_t lo; memcpy(&lo, buf + i, 4);
+    int k = -1;
+    for (int j = 0; j < OL_COUNT; j++) if (OL_LO[j] == lo) { k = j; break; }
+    if (k < 0 || ol_addr[k]) continue;
+    uint64_t h; memcpy(&h, buf + i, 8);
+    if (h != OL_HASH[k]) continue;
+    for (uint32_t j = i + 8; j + 7 <= i + 96 && j + 7 < len; j++) {
+      if (!((buf[j] == 0x48 || buf[j] == 0x4C) && buf[j + 1] == 0x8D && (buf[j + 2] & 0xC7) == 0x05)) continue;
+      int32_t d; memcpy(&d, buf + j + 3, 4);
+      uint64_t tgt = base + off + j + 7 + (int64_t)d;
+      if (tgt >= base && tgt < base + 0x2800000ULL + 0x1000000ULL) { ol_addr[k] = tgt; break; }
+    }
+  }
+}
 static int ol_found(void) {
   int n = 0;
   for (int i = 0; i < OL_COUNT; i++) if (ol_ok[i]) n++;
@@ -1377,23 +1429,39 @@ void ol_init(uint64_t base, int is_eu) {
   ol_base = base;
   memset(ol_addr, 0, sizeof ol_addr);
   memset(ol_ok, 0, sizeof ol_ok);
+  for (int i = 0; i < OL_COUNT; i++) OL_LO[i] = (uint32_t)OL_HASH[i];
+}
+/* second pass, run once at end of patches_init (see below) */
+static void ol_scan_wide_all(uint64_t base) {
+  const uint64_t total = 0x2800000ULL; uint64_t off = 0;
+  uint32_t misses = 0;
+  for (int i = 0; i < OL_COUNT; i++) if (!ol_addr[i]) misses++;
+  if (!misses) return;
+  while (off < total) {
+    uint32_t len = (uint32_t)((total - off > sizeof s_scan) ? sizeof s_scan : total - off);
+    if (rd(base + off, s_scan, len) == 0) ol_scan_wide(base, off, s_scan, len);
+    if (len <= 40) break;
+    off += len - 40;
+  }
 }
 
-/* ---------- legendary animals ---------- */
-static const char *const LM_BEAR[]   = { "a_c_bear_legendary_01", "a_c_bear_01" };
-static const char *const LM_BISON[]  = { "a_c_bison_legendary_01", "a_c_bison_01" };
-static const char *const LM_BOAR[]   = { "a_c_boar_legendary_01", "a_c_boar_01" };
-static const char *const LM_BUCK[]   = { "a_c_buck_legendary_01", "a_c_deer_legendary_01", "a_c_deer_01" };
-static const char *const LM_COUGAR[] = { "a_c_cougar_legendary_01", "a_c_cougar_01" };
-static const char *const LM_COYOTE[] = { "a_c_coyote_legendary_01", "a_c_coyote_01" };
-static const char *const LM_ELK[]    = { "a_c_elk_legendary_01", "a_c_elk_01" };
-static const char *const LM_FOX[]    = { "a_c_fox_legendary_01", "a_c_fox_01" };
-static const char *const LM_GATOR[]  = { "a_c_alligator_legendary_01", "a_c_alligator_01" };
-static const char *const LM_IBEX[]   = { "a_c_ibex_legendary_01", "a_c_ibex_01" };
-static const char *const LM_MOOSE[]  = { "a_c_moose_legendary_01", "a_c_moose_01" };
-static const char *const LM_PANTH[]  = { "a_c_panther_legendary_01", "a_c_panther_01" };
-static const char *const LM_RAM[]    = { "a_c_bighornram_legendary_01", "a_c_bighorn_ram_legendary_01", "a_c_bighornram_01" };
-static const char *const LM_WOLF[]   = { "a_c_wolf_legendary_01", "a_c_wolf_01" };
+/* ---------- legendary animals (v19: real RedM mp_a_c_* models) ---------- */
+static const char *const LM_BEAR[]   = { "mp_a_c_bear_01", "a_c_bear_01" };
+static const char *const LM_BISON[]  = { "mp_a_c_buffalo_01", "a_c_buffalo_01" };
+static const char *const LM_BOAR[]   = { "mp_a_c_boar_01", "a_c_boarlegendary_01", "a_c_boar_01" };
+static const char *const LM_BUCK[]   = { "mp_a_c_buck_01", "a_c_buck_01" };
+static const char *const LM_COUGAR[] = { "mp_a_c_cougar_01", "a_c_cougar_01" };
+static const char *const LM_COYOTE[] = { "mp_a_c_coyote_01", "a_c_coyote_01" };
+static const char *const LM_ELK[]    = { "mp_a_c_elk_01", "a_c_elk_01" };
+static const char *const LM_FOX[]    = { "mp_a_c_fox_01", "a_c_fox_01" };
+static const char *const LM_GATOR[]  = { "mp_a_c_alligator_01", "a_c_alligator_02", "a_c_alligator_01" };
+static const char *const LM_IBEX[]   = { "mp_a_c_ibex_01", "a_c_ibex_01", "mp_a_c_bighornram_01", "a_c_bighornram_01" };
+static const char *const LM_MOOSE[]  = { "mp_a_c_moose_01", "a_c_moose_01" };
+static const char *const LM_PANTH[]  = { "mp_a_c_panther_01", "a_c_panther_01" };
+static const char *const LM_RAM[]    = { "mp_a_c_bighornram_01", "a_c_bighornram_01" };
+static const char *const LM_WOLF[]   = { "mp_a_c_wolf_01", "a_c_wolf_01" };
+static const char *const LM_BEAVER[] = { "mp_a_c_beaver_01", "a_c_beaver_01" };
+static const char *const LM_PRONG[]  = { "a_c_pronghorn_01", "mp_a_c_pronghorn_01" };
 
 #define LEG(fn, arr, txt) static void fn(void) { \
   pend_add_names((arr), (int)(sizeof(arr) / sizeof((arr)[0])), 4.5f, 0.0f); ol_say(txt); }
@@ -1411,49 +1479,78 @@ LEG(leg_moose,  LM_MOOSE,  "Legendary Moose queued")
 LEG(leg_panth,  LM_PANTH,  "Legendary Panther queued")
 LEG(leg_ram,    LM_RAM,    "Legendary Ram queued")
 LEG(leg_wolf,   LM_WOLF,   "Legendary Wolf queued")
+LEG(leg_beaver, LM_BEAVER, "Legendary Beaver queued")
+LEG(leg_prong,  LM_PRONG,  "Legendary Pronghorn queued")
 
-/* ---------- MODEL change ---------- */
-static uint32_t s_pm = 0;
-static int      s_pmw = 0;
-static void set_model_name(const char *name, const char *label) {
-  if (!name || !name[0]) return;
+/* ---------- MODEL change (v19: candidate list + SET_PLAYER_MODEL p2=0 x4) ---------- */
+static char s_mnm[3][32];
+static int  s_mcnt = 0, s_midx = 0, s_mstage = 0, s_mtick = 0, s_mset = 0;
+static uint32_t s_mhash = 0;
+
+static void set_model_any(const char *const *names, int n, const char *label) {
   if (!g_ok[N_SET_PLAYER_MODEL]) { ol_say("SET_PLAYER_MODEL missing"); return; }
   if (!ol_ok[OL_REQUEST_MODEL] || !ol_ok[OL_HAS_MODEL_LOADED]) { ol_say("model natives missing"); return; }
-  s_pm = joaat(name); s_pmw = 0;
-  o1(OL_REQUEST_MODEL, s_pm);
-  snprintf(o_msg, sizeof o_msg, "model %s", label ? label : name);
+  if (n > 3) n = 3;
+  for (int i = 0; i < n; i++) {
+    const char *s = names[i]; int k = 0;
+    while (s[k] && k < 31) { s_mnm[i][k] = s[k]; k++; }
+    s_mnm[i][k] = 0;
+  }
+  s_mcnt = n; s_midx = 0; s_mstage = 1; s_mtick = 0; s_mset = 0; s_mhash = 0;
+  klogf("model request %s (%s)", label ? label : names[0], names[0]);
+  snprintf(o_msg, sizeof o_msg, "model %s", label ? label : names[0]);
 }
 static void model_tick(void) {
-  if (!s_pm) return;
-  if (!g_ok[N_SET_PLAYER_MODEL] || !ol_ok[OL_HAS_MODEL_LOADED]) { s_pm = 0; return; }
-  s_pmw++;
-  if ((int)o1(OL_HAS_MODEL_LOADED, s_pm)) {
+  if (!s_mstage) return;
+  if (!g_ok[N_SET_PLAYER_MODEL] || !ol_ok[OL_REQUEST_MODEL] || !ol_ok[OL_HAS_MODEL_LOADED]) { s_mstage = 0; return; }
+  if (s_midx >= s_mcnt) { s_mstage = 0; s_mhash = 0; ol_say("model not found"); klogf("model none"); return; }
+  if (!s_mhash) {
+    s_mhash = joaat(s_mnm[s_midx]); s_mtick = 0;
+    o1(OL_REQUEST_MODEL, (uint64_t)s_mhash);
+    return;
+  }
+  s_mtick++;
+  if ((int)o1(OL_HAS_MODEL_LOADED, (uint64_t)s_mhash)) {
     int pl = cur_player();
-    if (pl) call_nat(N_SET_PLAYER_MODEL, (uint64_t[]){ (uint32_t)pl, (uint32_t)s_pm, 1 }, 3);
-    s_pm = 0; s_pmw = 0;
-  } else if (s_pmw > 300) s_pm = 0;
+    if (!pl) return;
+    if (s_mset < 4) {
+      call_nat(N_SET_PLAYER_MODEL, (uint64_t[]){ (uint32_t)pl, (uint32_t)s_mhash, 0 }, 3);
+      s_mset++;
+      if (s_mset >= 4) { klogf("model set %s", s_mnm[s_midx]); s_mstage = 0; s_mhash = 0; }
+    }
+    return;
+  }
+  if (s_mtick > 150) { s_midx++; s_mhash = 0; }
+  else if ((s_mtick % 30) == 0) o1(OL_REQUEST_MODEL, (uint64_t)s_mhash);
 }
-#define MDL(fn, nm, txt) static void fn(void) { set_model_name(nm, txt); }
-MDL(md_arthur,  "player_zero",   "Arthur")
-MDL(md_john,    "player_three",  "John")
-MDL(md_mpm,     "mp_male",       "Online M")
-MDL(md_mpf,     "mp_female",     "Online F")
-MDL(md_bear,    "a_c_bearblack_01", "Bear")
-MDL(md_grizzly, "a_c_beargrizzly_01", "Grizzly")
-MDL(md_wolf,    "a_c_wolf_01",   "Wolf")
-MDL(md_coyote,  "a_c_coyote_01", "Coyote")
-MDL(md_cougar,  "a_c_cougar_01", "Cougar")
-MDL(md_panther, "a_c_panther_01", "Panther")
-MDL(md_gator,   "a_c_alligator_01", "Gator")
-MDL(md_eagle,   "a_c_eagle_01",  "Eagle")
-MDL(md_bison,   "a_c_buffalo_01", "Bison")
-MDL(md_moose,   "a_c_moose_01",  "Moose")
-MDL(md_deer,    "a_c_deer_01",   "Deer")
-MDL(md_horse,   "a_c_horse_01",  "Horse")
-MDL(md_boar,    "a_c_boar_01",   "Boar")
-MDL(md_fox,     "a_c_fox_01",    "Fox")
-MDL(md_cow,     "a_c_cow_01",    "Cow")
-MDL(md_dog,     "a_c_dog_01",    "Dog")
+
+#define MDL(fn, txt, ...) static void fn(void) { \
+  static const char *const N[] = { __VA_ARGS__ }; \
+  set_model_any(N, (int)(sizeof N / sizeof N[0]), txt); }
+MDL(md_arthur,  "Arthur",      "player_zero")
+MDL(md_john,    "John",        "player_three")
+MDL(md_mpm,     "Online M",    "mp_male")
+MDL(md_mpf,     "Online F",    "mp_female")
+MDL(md_bear,    "Bear",        "a_c_bearblack_01", "a_c_bear_01")
+MDL(md_grizzly, "Grizzly",     "a_c_bear_01", "mp_a_c_bear_01")
+MDL(md_wolf,    "Wolf",        "a_c_wolf_01", "mp_a_c_wolf_01")
+MDL(md_coyote,  "Coyote",      "a_c_coyote_01")
+MDL(md_cougar,  "Cougar",      "a_c_cougar_01")
+MDL(md_panther, "Panther",     "a_c_panther_01")
+MDL(md_gator,   "Alligator",   "a_c_alligator_01", "a_c_alligator_02")
+MDL(md_eagle,   "Eagle",       "a_c_eagle_01")
+MDL(md_bison,   "Bison",       "a_c_buffalo_01")
+MDL(md_moose,   "Moose",       "a_c_moose_01")
+MDL(md_deer,    "Deer",        "a_c_deer_01")
+MDL(md_buck,    "Buck",        "a_c_buck_01")
+MDL(md_horse,   "Horse",       "a_c_horse_morgan_liverchestnut_pc", "a_c_horse_andalusian_perlino")
+MDL(md_boar,    "Boar",        "a_c_boar_01")
+MDL(md_fox,     "Fox",         "a_c_fox_01")
+MDL(md_cow,     "Cow",         "a_c_cow", "a_c_cow_01")
+MDL(md_dog,     "Dog",         "a_c_dogamericanfoxhound_01", "a_c_dogcollie_01")
+MDL(md_elk,     "Elk",         "a_c_elk_01")
+MDL(md_ram,     "Ram",         "a_c_bighornram_01")
+MDL(md_beaver,  "Beaver",      "a_c_beaver_01", "mp_a_c_beaver_01")
 
 /* ---------- ANIM ---------- */
 static void play_anim(const char *dict, const char *an) {
@@ -1561,6 +1658,8 @@ static void build_cmd_table(void) {
     { "Legendary Panther",      1, 0, leg_panth,             C_LEGEND },
     { "Legendary Ram",          1, 0, leg_ram,               C_LEGEND },
     { "Legendary Wolf",         1, 0, leg_wolf,              C_LEGEND },
+    { "Legendary Beaver",       1, 0, leg_beaver,            C_LEGEND },
+    { "Legendary Pronghorn",    1, 0, leg_prong,             C_LEGEND },
     /* COLLECTOR */
     { "Coins x10",              1, 0, ol_col_coins,          C_COLLECT },
     { "Arrowheads x6",          1, 0, ol_col_arrows,         C_COLLECT },
@@ -1587,11 +1686,15 @@ static void build_cmd_table(void) {
     { "Bison",                  1, 0, md_bison,              C_MODEL },
     { "Moose",                  1, 0, md_moose,              C_MODEL },
     { "Deer",                   1, 0, md_deer,               C_MODEL },
+    { "Buck",                   1, 0, md_buck,               C_MODEL },
     { "Horse",                  1, 0, md_horse,              C_MODEL },
     { "Boar",                   1, 0, md_boar,               C_MODEL },
     { "Fox",                    1, 0, md_fox,                C_MODEL },
     { "Cow",                    1, 0, md_cow,                C_MODEL },
     { "Dog",                    1, 0, md_dog,                C_MODEL },
+    { "Elk",                    1, 0, md_elk,                C_MODEL },
+    { "Ram",                    1, 0, md_ram,                C_MODEL },
+    { "Beaver",                 1, 0, md_beaver,             C_MODEL },
     /* ANIM */
     { "Wave",                   1, 0, an_wave,               C_ANIM },
     { "Dance",                  1, 0, an_dance,              C_ANIM },
@@ -1646,7 +1749,11 @@ int patches_cmd(const char *line) {
   if (!strcmp(b, "upgrade")) { act_max_upgrade();  strcpy(p_msg, "max upgrade"); return 1; }
   if (!strcmp(b, "off"))     { patches_all_off();  strcpy(p_msg, "all off"); return 1; }
   if (!strncmp(b, "god ", 4)){ g_ps.god = atoi(b + 4) ? 1 : 0; snprintf(p_msg, sizeof p_msg, "god %d", g_ps.god); return 1; }
-  if (!strncmp(b, "model ", 6)) { set_model_name(b + 6, b + 6); snprintf(p_msg, sizeof p_msg, "%s", ol_msg()); return 1; }
+  if (!strncmp(b, "model ", 6)) {
+    const char *one[1] = { b + 6 };
+    set_model_any(one, 1, b + 6);
+    snprintf(p_msg, sizeof p_msg, "%s", ol_msg()); return 1;
+  }
   if (!strncmp(b, "anim ", 5)) {
     char d[48], n[40];
     if (sscanf(b + 5, "%47s %39s", d, n) == 2) { play_anim(d, n); snprintf(p_msg, sizeof p_msg, "%s", ol_msg()); return 1; }
@@ -1691,17 +1798,16 @@ static void notify(const char *fmt, ...) {
 #define B_CIRCLE 0x2000u
 #define B_CROSS  0x4000u
 
-/* v18: raw read (disabled-aware) so menu keys work on foot, on horse, always */
 static uint32_t read_buttons(void) {
   uint32_t b = 0;
   if (!g_ok[N_IS_DIS_CTRL_PRESSED] && !g_ok[N_IS_CONTROL_PRESSED]) return 0;
-  if (ctrl_raw(0x17BEC168u)) b |= B_R1;       /* RB / R1 */
-  if (ctrl_raw(0x156F7119u)) b |= B_CIRCLE;   /* INPUT_FRONTEND_CANCEL = O */
-  if (ctrl_raw(0x6319DB71u)) b |= B_UP;       /* dpad up   (INPUT_FRONTEND_UP) */
-  if (ctrl_raw(0x05CA7C52u)) b |= B_DOWN;     /* dpad down (INPUT_FRONTEND_DOWN) */
+  if (ctrl_raw(0x17BEC168u)) b |= B_R1;
+  if (ctrl_raw(0x156F7119u)) b |= B_CIRCLE;
+  if (ctrl_raw(0x6319DB71u)) b |= B_UP;
+  if (ctrl_raw(0x05CA7C52u)) b |= B_DOWN;
   if (ctrl_raw(0xA65EBAB4u)) b |= B_LEFT;
   if (ctrl_raw(0xDEB34313u)) b |= B_RIGHT;
-  if (ctrl_raw(0xC7B5340Au)) b |= B_CROSS;    /* INPUT_FRONTEND_ACCEPT = X only */
+  if (ctrl_raw(0xC7B5340Au)) b |= B_CROSS;
   return b;
 }
 
@@ -1745,13 +1851,13 @@ static int ui_ready(void) { return g_ok[N_BG_TEXT] ? 1 : 0; }
 #define UI_X    0.032f
 #define UI_Y    0.048f
 #define UI_W    0.262f
-#define H_HDR   0.075f          /* v18: taller header for the big title */
+#define H_HDR   0.075f
 #define H_TAB   0.028f
 #define H_ROW   0.0300f
 #define ROW_VIS 11
 #define H_FTR   0.034f
-#define TITLE_S 0.80f           /* v18: big title */
-#define TITLE_W 0.216f          /* v18: approx width at TITLE_S, used to center */
+#define TITLE_S 0.80f
+#define TITLE_W 0.216f
 
 static int      s_open = 0, s_level = 0, s_catSel = 0, s_sel = 0, s_scroll = 0, s_combo = 0;
 static int      s_hold = 0, s_cool = 0, s_closeHold = 0;
@@ -1772,12 +1878,10 @@ static void say_cur(void) {
   notify("%s : %s", c->name ? c->name : "?",
          c->kind == 0 ? ((c->flag && *c->flag) ? "ON" : "OFF") : "EXEC");
 }
-
 static void close_menu(void) {
   s_open = 0; s_level = 0; s_scroll = 0; s_hold = 0; s_cool = 0; s_closeHold = 0;
   toast("CLOSED");
 }
-
 static void menu_frame(uint32_t b) {
   if (g_cmd_n <= 0) return;
   uint32_t jp = b & ~s_prev;
@@ -1797,7 +1901,6 @@ static void menu_frame(uint32_t b) {
   s_combo = combo;
   if (!s_open) { s_hold = 0; s_closeHold = 0; return; }
 
-  /* O = leave the menu completely (from any level). hold = 30 ticks force close */
   if (b & B_CIRCLE) {
     s_closeHold++;
     if ((jp & B_CIRCLE) || s_closeHold > 30) {
@@ -1807,7 +1910,6 @@ static void menu_frame(uint32_t b) {
     }
   } else s_closeHold = 0;
 
-  /* v18: slower nav. first press -> cooldown 10; hold repeat after ~55 ticks, then every 14 */
   int move = 0;
   if (jp & B_DOWN) { move = 1; s_hold = 0; s_cool = 10; }
   else if (jp & B_UP) { move = -1; s_hold = 0; s_cool = 10; }
@@ -1878,8 +1980,6 @@ static void ui_render(void) {
   ui_rect(x, y + H_HDR - 0.0025f, w, 0.0025f, C_LINE);
   ui_rect(x, y + H_HDR + H_TAB - 0.0015f, w, 0.0015f, 0xFFFFFF33u);
 
-  /* v18: big centered Arabic title only (no English label)
-     draw order: soft shadow -> light main -> thin dark core = slim strokes */
   { float tx = x + (w - TITLE_W) * 0.5f;
     ui_text(tx + 0.0030f, y + 0.0195f, TITLE_S, 0xB0000000u, TITLE_AR);
     ui_text(tx,           y + 0.0160f, TITLE_S, 0xF5F5F5FFu, TITLE_AR);
@@ -1949,7 +2049,6 @@ static void ui_render(void) {
   }
 }
 
-/* raw file poll */
 static void cmd_poll(void) {
   static char buf[256];
   static char line[128];
@@ -1980,9 +2079,12 @@ static void dump_cmds(void) {
   mkdir(DIR_CFG, 0777);
   FILE *f = fopen(F_LIST, "w");
   if (!f) return;
-  fprintf(f, "# CATALINA menu v18b - %d cmds / %d cats\n", g_cmd_n, NCAT);
+  fprintf(f, "# CATALINA menu v19 - %d cmds / %d cats\n", g_cmd_n, NCAT);
   fprintf(f, "# natives ok=%d/%d rejected=%d online=%d/%d layout=%d argc@%u args@%u\n",
           g_resolved, N_COUNT, g_rejected, ol_found(), OL_COUNT, g_layout, g_off_argc, g_off_args);
+  fprintf(f, "# online missing ids:");
+  for (int i = 0; i < OL_COUNT; i++) if (!ol_ok[i]) fprintf(f, " %d", i);
+  fprintf(f, "\n");
   fprintf(f, "# ui display=%d scale=%d color=%d rect=%d varstr=%d model=%d anim=%d\n",
           g_ok[N_BG_TEXT], g_ok[N_BG_SCALE], g_ok[N_BG_COLOR], g_ok[N_DRAW_RECT], g_ok[N_VAR_STR],
           g_ok[N_SET_PLAYER_MODEL], g_ok[N_TASK_PLAY_ANIM]);
@@ -1990,7 +2092,6 @@ static void dump_cmds(void) {
           g_ok[N_GROUND_Z], g_ok[N_CREATE_OBJ], g_ok[N_PLACE_GROUND], g_ok[N_SET_OBJ_TGT],
           g_ok[N_IS_DIS_CTRL_PRESSED]);
   fprintf(f, "# controls: R1+O open | UP/DOWN (slow) | X enter/run | O exit | < > category\n");
-  fprintf(f, "# while open: pause/attack/aim/melee/jump/satchel/map blocked (camera+move FREE)\n");
   fprintf(f, "# cmd.txt extras: model <name> | anim <dict> <anim> | ped <model> | treasure | goldpile | coins | rings | cards | arrows | jewel | eggs | colset | clear\n");
   fprintf(f, "# unresolved/rejected native ids:");
   for (int i = 0; i < N_COUNT; i++) if (!g_ok[i]) fprintf(f, " %d", i);
@@ -2062,7 +2163,7 @@ REALIGN static void hk_native(void *ctx) {
 
     if (!g_hook_live) {
       g_hook_live = 1;
-      klogf("LIVE v18b kind=%d calls=%u ui=%d cats=%d cmds=%d blk=%d rawinput=%d world=%d",
+      klogf("LIVE v19 kind=%d calls=%u ui=%d cats=%d cmds=%d blk=%d rawinput=%d world=%d",
             g_hook_kind, hk_calls, ui_ready(), NCAT, g_cmd_n, g_blk_n,
             g_ok[N_IS_DIS_CTRL_PRESSED], g_ok[N_CREATE_OBJ]);
       notify(ui_ready() ? "CATALINA LIVE - R1+O" : "CATALINA LIVE - see last.log");
@@ -2108,9 +2209,13 @@ static int init_all(void) {
 
   build_block_list();
   build_cmd_table();
-  klogf("init v18b base=%llx eu=%d ver=%s tid=%s",
+  klogf("init v19 base=%llx eu=%d ver=%s tid=%s",
         (unsigned long long)pi.base_address, is_eu, pi.version, pi.titleid);
   patches_init(pi.base_address, is_eu);
+  /* v19: if any online native missed, run a wide second pass then re-validate */
+  ol_scan_wide_all(pi.base_address);
+  ol_validate();
+  klogf("online after wide=%d/%d", ol_found(), OL_COUNT);
   dump_cmds();
   notify("CATALINA %d cmds - natives %d/%d", g_cmd_n, g_resolved, N_COUNT);
 
