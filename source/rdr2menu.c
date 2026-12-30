@@ -1,8 +1,8 @@
-/* rdr2menu v10 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
-   - zero big stack frames in hook path (static log/notify/ctx buffers)
-   - atomic hook guard (multi-thread safe) + idle fast path
-   - log: /data/RDR2Menu/last.log · kill switch: /data/RDR2Menu/disable
-   - menu: R1+O or UP+DOWN · dpad nav · X run · O close */
+/* rdr2menu v11 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
+   v11: GET_PLAYER_PED uses PLAYER_ID handle (no 0xFF index), ctx tpl 0x20 only,
+        finer stages (stage4 menu / stage5 tick / stage5 ok)
+   log: /data/RDR2Menu/last.log · kill switch: /data/RDR2Menu/disable
+   menu: R1+O or UP+DOWN · dpad nav · X run · O close */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -35,9 +35,9 @@
 #define F_OFF    DIR_CFG "/disable"
 
 attr_public const char *g_pluginName    = "rdr2menu";
-attr_public const char *g_pluginDesc    = "RDR2 - cmds + online pickups + xp/rank/gold (v10)";
+attr_public const char *g_pluginDesc    = "RDR2 - cmds + online pickups + xp/rank/gold (v11)";
 attr_public const char *g_pluginAuth    = "Unrestricted";
-attr_public uint32_t    g_pluginVersion = 0x000A0000u;
+attr_public uint32_t    g_pluginVersion = 0x000B0000u;
 
 /* ---------- tiny formatter + raw logger (no libc stdio in the hook path) ---------- */
 static int s_n(char *d, int cap, int p, const char *s) {
@@ -83,7 +83,6 @@ static void kfmt(char *out, int cap, const char *fmt, va_list ap) {
   }
   out[p] = 0;
 }
-/* STATIC buffers: nothing big goes on the script-thread stack any more */
 static char g_log_buf[320];
 static int  g_log_fd = -1;
 static void klogf(const char *fmt, ...) {
@@ -317,6 +316,7 @@ static int ptr_ok(uint64_t p) {
   return v <= 0x1000000ULL;
 }
 static void ctx_calibrate(void *live) {
+  if (!live || (uint64_t)(uintptr_t)live < 0x10000ULL) { klogf("ctx null - default layout"); return; }
   uint32_t u[8]; memset(u, 0, sizeof u);
   if (rd((uint64_t)(uintptr_t)live, u, 0x20) != 0) { klogf("ctx read failed - default layout"); return; }
   uint64_t p8  = ((uint64_t)u[3] << 32) | (uint64_t)u[2];
@@ -324,13 +324,11 @@ static void ctx_calibrate(void *live) {
   int l = 0;
   if (u[2] <= 16 && ptr_ok(p10))      l = 1;
   else if (u[4] <= 16 && ptr_ok(p8))  l = 2;
-  else if (ptr_ok(p10))               l = 1;
-  else if (ptr_ok(p8))                l = 2;
   if (l == 1)      { g_off_argc = 8;    g_off_args = 0x10; }
   else if (l == 2) { g_off_argc = 0x10; g_off_args = 8;    }
   g_layout = l;
   memset(g_ctx_tpl, 0, sizeof g_ctx_tpl);
-  if (rd((uint64_t)(uintptr_t)live, g_ctx_tpl, sizeof g_ctx_tpl) == 0) g_tpl_ok = 1;
+  if (rd((uint64_t)(uintptr_t)live, g_ctx_tpl, 0x20) == 0) g_tpl_ok = 1;   /* only the real 0x20 ctx */
   klogf("ctx layout=%d argc@%u args@%u p8=%llx p10=%llx tpl=%d",
         l, g_off_argc, g_off_args, (unsigned long long)p8, (unsigned long long)p10, g_tpl_ok);
 }
@@ -381,13 +379,18 @@ uint64_t patches_get_player_ped(void) { return g_ok[N_GET_PLAYER_PED] ? g_addr[N
 unsigned patches_frame(void) { return (unsigned)n0(N_GET_FRAME_COUNT); }
 
 static int cur_player(void) { return (int)n0(N_PLAYER_ID); }
+/* v11: GET_PLAYER_PED takes a Player handle (PLAYER_ID), NOT an index like 0xFF */
 static int cur_ped(void) {
   int p = (int)n0(N_PLAYER_PED_ID);
-  if (!p) p = (int)n1(N_GET_PLAYER_PED, 0xFF);
+  if (!p) {
+    int pl = cur_player();
+    if (pl) p = (int)n1(N_GET_PLAYER_PED, (uint32_t)pl);
+  }
   return p;
 }
 static int ent_exists(int e) { return e && (int)n1(N_DOES_ENTITY_EXIST, (uint32_t)e); }
 
+/* v11: IS_CONTROL_PRESSED(int control, Hash action) — verified against RDR3 native DB */
 int  patches_ctrl_p(uint32_t c)    { return (int)n2(N_IS_CONTROL_PRESSED, 0, c); }
 int  patches_ctrl_just(uint32_t c) { return (int)n2(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, c); }
 void patches_block_ctrl(uint32_t c){ n3(N_DISABLE_CONTROL_ACTION, 0, c, 1); n2(N_SET_INPUT_EXCLUSIVE, 0, c); }
@@ -614,7 +617,6 @@ typedef struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p
 void patches_tick(void) {
   static PatchState prev;
   if (!g_base) return;
-  /* idle fast path: nothing on -> zero natives touched */
   if (!st_active(&g_ps) && !st_active(&prev) && !ol_active()) return;
 
   int player = cur_player();
@@ -677,8 +679,7 @@ void patches_tick(void) {
   if (g_ps.ignore) n2(N_SET_EVERYONE_IGNORE_PLAYER, (uint32_t)player, 1);
   else if (prev.ignore) n2(N_SET_EVERYONE_IGNORE_PLAYER, (uint32_t)player, 0);
 
-  { /* infinite ammo: on toggle / ped change only */
-    static int ammo_ped = 0;
+  { static int ammo_ped = 0;
     if (g_ps.inf_ammo != prev.inf_ammo || (g_ps.inf_ammo && ped && ped != ammo_ped)) {
       int target = ped ? ped : ammo_ped;
       if (target) {
@@ -705,8 +706,7 @@ void patches_tick(void) {
     n2(N_SET_PLAYER_TOTAL_ACCURACY_MODIFIER, (uint32_t)player, F(1.0f));
   }
 
-  { /* explosive bullets */
-    static float lx, ly, lz; static int primed;
+  { static float lx, ly, lz; static int primed;
     if (g_ps.explosive && ped) {
       if (!prev.explosive) primed = 0;
       ScrVec3 c; memset(&c, 0, sizeof c);
@@ -719,8 +719,7 @@ void patches_tick(void) {
       }
     } else primed = 0;
   }
-  { /* teleport gun */
-    static float lx, ly, lz; static int primed;
+  { static float lx, ly, lz; static int primed;
     if (g_ps.tp_gun && ped) {
       if (!prev.tp_gun) primed = 0;
       ScrVec3 c; memset(&c, 0, sizeof c);
@@ -870,7 +869,10 @@ typedef struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p
 
 static int get_pos(void) {
   int ped = (int)o0(OL_PLAYER_PED_ID);
-  if (!ped) ped = (int)o1(OL_GET_PLAYER_PED, 0xFF);
+  if (!ped) {                                   /* v11: valid Player handle, never 0xFF */
+    int pl = cur_player();
+    if (pl) ped = (int)o1(OL_GET_PLAYER_PED, (uint32_t)pl);
+  }
   if (!ped || !ol_ok[OL_GET_ENTITY_COORDS]) return 0;
   static OlVec v; static uint64_t a[3]; static uint64_t cb[8];
   memset(&v, 0, sizeof v);
@@ -1064,7 +1066,6 @@ static int ol_found(void) {
   for (int i = 0; i < OL_COUNT; i++) if (ol_ok[i]) n++;
   return n;
 }
-/* validate online native targets once (no sys_sdk_proc_rw per call later) */
 static int ol_validate(void) {
   int n = 0;
   memset(ol_ok, 0, sizeof ol_ok);
@@ -1190,7 +1191,7 @@ int patches_cmd(const char *line) {
   snprintf(p_msg, sizeof p_msg, "unknown: %s", b); return 1;
 }
 
-/* ---------- notify : ONE STATIC REQUEST (was ~2KB on the script stack) ---------- */
+/* ---------- notify : ONE STATIC REQUEST ---------- */
 static OrbisNotificationRequest g_req;
 static int g_req_init = 0;
 static void notify(const char *fmt, ...) {
@@ -1222,6 +1223,7 @@ static void notify(const char *fmt, ...) {
 
 static uint32_t read_buttons(void) {
   uint32_t b = 0;
+  if (!g_ok[N_IS_CONTROL_PRESSED]) return 0;     /* v11: never call an unresolved native */
   if (patches_ctrl_p(0x17BEC168u)) b |= B_R1;
   if (patches_ctrl_p(0x156F7119u)) b |= B_CIRCLE;
   if (patches_ctrl_p(0x6319DB71u)) b |= B_UP;
@@ -1245,6 +1247,7 @@ static void say_sel(void) {
 
 static void menu_frame(uint32_t b) {
   if (g_cmd_n <= 0) return;
+  if (s_sel < 0 || s_sel >= g_cmd_n) s_sel = 0;
   uint32_t jp = b & ~s_prev;
   s_prev = b;
 
@@ -1253,7 +1256,7 @@ static void menu_frame(uint32_t b) {
   if (combo && !s_combo) {
     s_combo = 1;
     s_open = !s_open;
-    if (s_open) { if (s_sel < 0 || s_sel >= g_cmd_n) s_sel = 0; say_sel(); }
+    if (s_open) say_sel();
     else notify("MENU OFF");
     return;
   }
@@ -1305,7 +1308,7 @@ static void dump_cmds(void) {
   mkdir(DIR_CFG, 0777);
   FILE *f = fopen(F_LIST, "w");
   if (!f) return;
-  fprintf(f, "# rdr2menu v10 - %d cmds\n", g_cmd_n);
+  fprintf(f, "# rdr2menu v11 - %d cmds\n", g_cmd_n);
   fprintf(f, "# natives ok=%d/%d rejected=%d online=%d/%d layout=%d argc@%u args@%u\n",
           g_resolved, N_COUNT, g_rejected, ol_found(), OL_COUNT, g_layout, g_off_argc, g_off_args);
   fprintf(f, "# controls: R1+O (or UP+DOWN) open | dpad nav | X run/toggle | O close\n");
@@ -1320,7 +1323,7 @@ static void dump_cmds(void) {
 /* ---------- hook ---------- */
 static Detour g_detour;
 static int g_hooked = 0, g_inited = 0, g_hook_kind = -1, g_hook_live = 0, g_stage = 0;
-static int g_busy = 0;                          /* atomic: only one thread ticks at a time */
+static int g_busy = 0;
 static unsigned hk_calls = 0, hk_ticks = 0;
 typedef void (*np_t)(void *);
 
@@ -1338,7 +1341,7 @@ REALIGN static void hk_native(void *ctx) {
   if (__atomic_exchange_n(&g_busy, 1, __ATOMIC_ACQ_REL)) return;
   do {
     if (!g_cal_tried) { g_cal_tried = 1; ctx_calibrate(ctx); }
-    if (g_hook_kind == N_GET_FRAME_COUNT && (hk_calls & 3) != 0) break;   /* ~1 tick per frame */
+    if (g_hook_kind == N_GET_FRAME_COUNT && (hk_calls & 3) != 0) break;
     hk_ticks++;
     if (hk_ticks < 3) break;
 
@@ -1346,6 +1349,8 @@ REALIGN static void hk_native(void *ctx) {
     if (g_stage == 1) { int pl = cur_player(); klogf("stage1 player=%d", pl); g_stage = 2; break; }
     if (g_stage == 2) { int ped = cur_ped(); klogf("stage2 ped=%d ex=%d", ped, ent_exists(ped)); g_stage = 3; break; }
     if (g_stage == 3) { uint32_t b = read_buttons(); klogf("stage3 btn=%x", b); g_stage = 4; break; }
+    if (g_stage == 4) { uint32_t b = read_buttons(); klogf("stage4 menu btn=%x", b); menu_frame(b); g_stage = 5; break; }
+    if (g_stage == 5) { klogf("stage5 tick"); patches_tick(); klogf("stage5 ok"); g_stage = 6; break; }
 
     if (!g_hook_live) { g_hook_live = 1; klogf("LIVE kind=%d calls=%u", g_hook_kind, hk_calls); }
     menu_frame(read_buttons());
@@ -1385,7 +1390,7 @@ static int init_all(void) {
     if (d >= 0) { close(d); klogf("disabled by %s - no hook installed", F_OFF); return 0; } }
 
   build_cmd_table();
-  klogf("init v10 base=%llx eu=%d ver=%s tid=%s",
+  klogf("init v11 base=%llx eu=%d ver=%s tid=%s",
         (unsigned long long)pi.base_address, is_eu, pi.version, pi.titleid);
   patches_init(pi.base_address, is_eu);
   dump_cmds();
