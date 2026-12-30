@@ -27,17 +27,51 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld llvm make git curl
 
-      - name: build (build.sh)
-        run: bash build.sh 2>&1 | tee build.log
+      - name: cache toolchain + sdk
+        uses: actions/cache@v4
+        with:
+          path: |
+            .tc
+            OpenOrbis
+            SDK
+          key: ps4-sdk-${{ runner.os }}-v1
 
-      - name: numbered copy + summary
+      - name: build
+        id: build
         run: |
-          cp bin/rdr2menu-v5.prx bin/rdr2menu-v5-r${{ github.run_number }}.prx
-          ls -l bin
-          echo "### rdr2menu v5 · build ${{ github.run_number }}" >> $GITHUB_STEP_SUMMARY
-          echo "Download: https://github.com/${{ github.repository }}/releases/download/v5/rdr2menu-v5.prx" >> $GITHUB_STEP_SUMMARY
+          set -o pipefail
+          bash build.sh 2>&1 | tee build.log
+
+      - name: build log
+        if: always()
+        run: |
+          {
+            echo "### build.log (tail)"
+            echo '```'
+            tail -n 60 build.log 2>/dev/null || echo "no build.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: numbered copy
+        if: success()
+        run: |
+          set -euo pipefail
+          ls -lh bin
+          PRX="$(ls bin/rdr2menu-v5.prx 2>/dev/null | head -n1 || true)"
+          [ -n "$PRX" ] || PRX="$(ls bin/*.prx 2>/dev/null | head -n1 || true)"
+          [ -n "$PRX" ] || { echo "no .prx in bin/ — see build.log"; exit 1; }
+          cp -f "$PRX" "bin/rdr2menu-v5-r${{ github.run_number }}.prx"
+          echo "built: $PRX"
 
       - name: upload artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: rdr2menu-v5
@@ -46,16 +80,16 @@ jobs:
             bin/rdr2menu-v5-r${{ github.run_number }}.prx
 
       - name: delete old releases
+        if: success()
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release list --limit 100 --json tagName -q '.[].tagName' > /tmp/tags.txt || true
-          while read -r t; do
-            [ -n "$t" ] && gh release delete "$t" --yes --cleanup-tag || true
-          done < /tmp/tags.txt
+          while read -r t; do [ -n "$t" ] && gh release delete "$t" --yes --cleanup-tag || true; done < /tmp/tags.txt
 
       - name: publish release v5
+        if: success()
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
