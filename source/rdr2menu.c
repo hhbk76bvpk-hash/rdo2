@@ -1,9 +1,10 @@
-/* rdr2menu v13 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
-   v13: on-screen drawn menu (DRAW_RECT + _BG_DISPLAY_TEXT) + auto-arm
-        + fixed Vector3 coords + notification fallback if UI natives missing.
+/* rdr2menu v15 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
+   CATALINA — black submenu menu (X enter/run, O back/close), no L1 paging,
+   hold-to-scroll, legendary animals, collector, treasure.
+   v15: fixed 0xFFFFFF2Au typo, game controls blocked while menu is open
+        (pause/move/look/attack/satchel/map), closed badge hidden.
    log: /data/RDR2Menu/last.log · kill: /data/RDR2Menu/disable
-        hold: /data/RDR2Menu/safe (no auto-arm) · instant arm: /data/RDR2Menu/arm
-   menu: R1+O or UP+DOWN · UP/DOWN nav · L1 x5 · LEFT/RIGHT category · X run · O close */
+   open: R1+O or UP+DOWN | UP/DOWN | X enter/run | O back | < > category */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -37,12 +38,14 @@
 #define F_ARM    DIR_CFG "/arm"
 #define F_SAFE   DIR_CFG "/safe"
 
-attr_public const char *g_pluginName    = "rdr2menu";
-attr_public const char *g_pluginDesc    = "RDR2 - drawn menu + cmds + online pickups + xp/rank/gold (v13)";
-attr_public const char *g_pluginAuth    = "Unrestricted";
-attr_public uint32_t    g_pluginVersion = 0x000D0000u;
+#define TITLE_AR "\xD9\x83\xD8\xA7\xD8\xAA\xD9\x84\xD9\x8A\xD9\x86\xD8\xA7"  /* كاتلينا */
 
-/* ---------- tiny formatter + raw logger (no libc stdio in the hook path) ---------- */
+attr_public const char *g_pluginName    = "rdr2menu";
+attr_public const char *g_pluginDesc    = "CATALINA menu - v15 (legendary + collector + treasure)";
+attr_public const char *g_pluginAuth    = "Unrestricted";
+attr_public uint32_t    g_pluginVersion = 0x000F0000u;
+
+/* ---------- tiny formatter + raw logger ---------- */
 static int s_n(char *d, int cap, int p, const char *s) {
   if (!s) s = "(null)";
   while (*s && p < cap - 1) d[p++] = *s++;
@@ -109,10 +112,21 @@ void ol_loot(void); void ol_money1(void); void ol_money_step(void);
 void ol_deer(void); void ol_bear(void); void ol_cougar(void); void ol_elk(void);
 void ol_kill_all(void); void ol_clear(void);
 void ol_xp_big(void); void ol_rank_add(void); void ol_gold_stat(void);
+void ol_treasure(void); void ol_gold_pile(void);
+void ol_col_coins(void); void ol_col_rings(void); void ol_col_cards(void);
+void ol_col_arrows(void); void ol_col_full(void);
 static void ol_scan_chunk(uint64_t base, uint64_t off, const uint8_t *buf, uint32_t len);
 static int  ol_found(void);
 static int  ol_active(void);
 static int  ol_validate(void);
+
+/* ---------- categories ---------- */
+enum { C_PLAYER, C_WEAPONS, C_HORSE, C_WORLD, C_ONLINE, C_LEGEND, C_COLLECT, NCAT };
+static const char *CAT_NAME[NCAT] = {
+  "PLAYER", "WEAPONS", "HORSE", "WORLD", "ONLINE", "LEGENDARY", "COLLECTOR"
+};
+typedef struct { const char *name; int first, count; } Cat;
+static Cat CATS[NCAT];
 
 /* ---------- state ---------- */
 typedef struct {
@@ -124,7 +138,7 @@ typedef struct {
   int weather, hour, minute, money_sel, honor;
 } PatchState;
 
-typedef struct { const char *name; unsigned char kind; int *flag; void (*run)(void); } PatchCmd;
+typedef struct { const char *name; unsigned char kind; int *flag; void (*run)(void); unsigned char cat; } PatchCmd;
 PatchState g_ps = { .weather = 0, .hour = 22, .minute = 0, .money_sel = 2 };
 PatchCmd   g_cmd[96];
 int        g_cmd_n = 0;
@@ -160,7 +174,6 @@ enum {
   N_UPDATE_PED_VARIATION, N_SET_ACTIVE_META_PED_COMPONENTS_UPDATED,
   N_IS_CONTROL_PRESSED, N_IS_DISABLED_CONTROL_JUST_PRESSED, N_DISABLE_CONTROL_ACTION,
   N_SET_INPUT_EXCLUSIVE, N_WAIT,
-  /* v13: screen drawing (RDR2 / RedM nativedb hashes) */
   N_BG_TEXT, N_BG_SCALE, N_BG_COLOR, N_DRAW_RECT, N_VAR_STR,
   N_COUNT
 };
@@ -250,11 +263,11 @@ static const Nat g_tab[N_COUNT] = {
   [N_DISABLE_CONTROL_ACTION]           = { 0xFE99B66D079CF6BCULL, 0 },
   [N_SET_INPUT_EXCLUSIVE]              = { 0xEDE476E5EE29EDB1ULL, 0 },
   [N_WAIT]                             = { 0x4EDE34FBADD967A6ULL, 0 },
-  [N_BG_TEXT]                          = { 0x16794E044C9EFB58ULL, 0 },   /* _BG_DISPLAY_TEXT(text,x,y) */
-  [N_BG_SCALE]                         = { 0xA1253A3C870B6843ULL, 0 },   /* _BG_SET_TEXT_SCALE(sx,sy) */
-  [N_BG_COLOR]                         = { 0x16FA5CE47F184F1EULL, 0 },   /* _BG_SET_TEXT_COLOR(r,g,b,a) */
-  [N_DRAW_RECT]                        = { 0x405224591DF02025ULL, 0 },   /* DRAW_RECT(xc,yc,w,h,r,g,b,a,p8,p9) */
-  [N_VAR_STR]                          = { 0xFA925AC00EB830B9ULL, 0 },   /* VAR_STRING(flags,"LITERAL_STRING",txt) */
+  [N_BG_TEXT]                          = { 0x16794E044C9EFB58ULL, 0 },
+  [N_BG_SCALE]                         = { 0xA1253A3C870B6843ULL, 0 },
+  [N_BG_COLOR]                         = { 0x16FA5CE47F184F1EULL, 0 },
+  [N_DRAW_RECT]                        = { 0x405224591DF02025ULL, 0 },
+  [N_VAR_STR]                          = { 0xFA925AC00EB830B9ULL, 0 },
 };
 
 static uint64_t g_addr[N_COUNT];
@@ -290,7 +303,6 @@ static int looks_like_code(uint64_t a) {
   return 1;
 }
 
-/* static arg/ctx pools: call_nat / ocall put NOTHING big on the stack */
 static uint64_t s_args[4][16];
 static uint64_t s_ctxb[4][8];
 static int      s_dep = 0;
@@ -392,7 +404,6 @@ uint64_t patches_get_player_ped(void) { return g_ok[N_GET_PLAYER_PED] ? g_addr[N
 unsigned patches_frame(void) { return (unsigned)n0(N_GET_FRAME_COUNT); }
 
 static int cur_player(void) { return (int)n0(N_PLAYER_ID); }
-/* GET_PLAYER_PED takes a Player handle (PLAYER_ID), NOT an index like 0xFF */
 static int cur_ped(void) {
   int p = (int)n0(N_PLAYER_PED_ID);
   if (!p) {
@@ -403,7 +414,6 @@ static int cur_ped(void) {
 }
 static int ent_exists(int e) { return e && (int)n1(N_DOES_ENTITY_EXIST, (uint32_t)e); }
 
-/* IS_CONTROL_PRESSED(int control, Hash action) */
 int  patches_ctrl_p(uint32_t c)    { return (int)n2(N_IS_CONTROL_PRESSED, 0, c); }
 int  patches_ctrl_just(uint32_t c) { return (int)n2(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, c); }
 void patches_block_ctrl(uint32_t c){ n3(N_DISABLE_CONTROL_ACTION, 0, c, 1); n2(N_SET_INPUT_EXCLUSIVE, 0, c); }
@@ -411,7 +421,7 @@ void patches_block_ctrl(uint32_t c){ n3(N_DISABLE_CONTROL_ACTION, 0, c, 1); n2(N
 /* ---------- commands ---------- */
 static const uint32_t WEAPONS[] = {
   0x169F59F7u,0x16D655F7u,0x7BBD1FF6u,0x0797FBF5u,0x83DD5617u,0x5B2D26B5u,
-  0x020D13FFu,0x657065D6u,0x8580C63Eu,0x5B78B8DDu,0xF5175BA1u,0xA84762ECu,
+  0x020D13FFu,0x657065D7u,0x8580C63Eu,0x5B78B8DDu,0xF5175BA1u,0xA84762ECu,
   0x95B24592u,0x7194721Eu,0x63F46DE6u,0x772C8DD6u,0xDDF7BC1Eu,0xE1D2B317u,
   0x53944780u,0x31B7B9FEu,0x6DFA071Bu,0x2250E150u,0x1765A8F8u,0x63CA782Au,
   0x6D9BB970u,0x88A8505Cu,0xD2718D48u,0xA5E972D7u,0x7F23B6C7u,0x09E12A01u,
@@ -855,6 +865,49 @@ const char *patches_msg(void) { return p_msg; }
 
 static inline uint64_t FB(float f) { union { float f; uint32_t u; } x; x.f = f; return (uint64_t)x.u; }
 
+/* Jenkins one-at-a-time: RDR2 control/model name hashes (case-insensitive) */
+static uint32_t joaat(const char *s) {
+  uint32_t h = 0;
+  while (*s) {
+    unsigned char c = (unsigned char)*s++;
+    if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+    h += c; h += h << 10; h ^= h >> 6;
+  }
+  h += h << 3; h ^= h >> 11; h += h << 15;
+  return h;
+}
+
+/* ---------- v15: controls blocked while the menu is open ---------- */
+#define N_BLK 14
+static uint32_t g_blk[N_BLK];
+static int      g_blk_n = 0;
+static void build_block_list(void) {
+  /* verified joaat of these names:
+     INPUT_FRONTEND_ACCEPT=0xC7B5340A  INPUT_FRONTEND_CANCEL=0x156F7119 */
+  static const char *nm[N_BLK] = {
+    "INPUT_FRONTEND_PAUSE",           /* 0xD82E0BD2 - pause / map */
+    "INPUT_FRONTEND_PAUSE_ALTERNATE", /* 0x4A903C11 */
+    "INPUT_MOVE_UP",                  /* 0x8795C4ED */
+    "INPUT_MOVE_DOWN",                /* 0x95B605F9 */
+    "INPUT_MOVE_LEFT",                /* 0xF1F1F91D */
+    "INPUT_MOVE_RIGHT",               /* 0xB6334FAC */
+    "INPUT_LOOK_UD",                  /* 0xD2047988 */
+    "INPUT_LOOK_LR",                  /* 0xA987235F */
+    "INPUT_ATTACK",                   /* 0x07CE1E61 */
+    "INPUT_AIM",                      /* 0xF84FA74F */
+    "INPUT_MELEE_ATTACK",             /* 0xB2F377E8 */
+    "INPUT_JUMP",                     /* 0xD9D0E1C0 */
+    "INPUT_OPEN_SATCHEL_MENU",        /* 0x4CC0E2FE */
+    "INPUT_FRONTEND_MAP",             /* 0xBB4664E4 */
+  };
+  g_blk_n = 0;
+  for (int i = 0; i < N_BLK; i++) g_blk[g_blk_n++] = joaat(nm[i]);
+}
+static void block_game(void) {
+  if (!g_ok[N_DISABLE_CONTROL_ACTION]) return;
+  for (int i = 0; i < g_blk_n; i++) patches_block_ctrl(g_blk[i]);
+}
+
 static uint64_t ocall(int id, const uint64_t *a, uint32_t n) {
   uint64_t ret = 0;
   int d;
@@ -880,7 +933,6 @@ static uint64_t o1(int id, uint64_t a) { uint64_t s[1] = { a }; return ocall(id,
 
 typedef struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p2; } OlVec;
 
-/* v13: read packed Vector3 first (f0,f1,f2), fall back to padded (f0,f2,f4) */
 static int get_pos(void) {
   int ped = (int)o0(OL_PLAYER_PED_ID);
   if (!ped) {
@@ -908,15 +960,30 @@ static int get_pos(void) {
   return 1;
 }
 
-/* ---------- non-blocking spawn queue ---------- */
-typedef struct { uint32_t model; float dx, dy; int age; } PendSpawn;
-static PendSpawn s_pend[8];
+/* ---------- spawn queue (fixed hash OR name-hash candidates) ---------- */
+typedef struct { char nm[4][32]; int nn; uint32_t h; float dx, dy; int age, ci, wait; } PendSpawn;
+static PendSpawn s_pend[16];
 static int s_pend_n = 0;
 
 static void pend_add(uint32_t model, float dx, float dy) {
-  if (s_pend_n >= 8) return;
-  s_pend[s_pend_n].model = model; s_pend[s_pend_n].dx = dx; s_pend[s_pend_n].dy = dy;
-  s_pend[s_pend_n].age = 0; s_pend_n++;
+  if (s_pend_n >= 16) return;
+  PendSpawn *p = &s_pend[s_pend_n++];
+  memset(p, 0, sizeof *p);
+  p->h = model; p->dx = dx; p->dy = dy; p->ci = -1;
+}
+static void pend_add_names(const char *const *nm, int n, float dx, float dy) {
+  if (s_pend_n >= 16 || n <= 0) return;
+  PendSpawn *p = &s_pend[s_pend_n++];
+  memset(p, 0, sizeof *p);
+  if (n > 4) n = 4;
+  for (int i = 0; i < n; i++) {
+    const char *s = nm[i]; int k = 0;
+    if (!s) break;
+    while (s[k] && k < 31) { p->nm[i][k] = s[k]; k++; }
+    p->nm[i][k] = 0;
+    p->nn = i + 1;
+  }
+  p->dx = dx; p->dy = dy; p->ci = -1;
 }
 static void pend_tick(void) {
   if (!s_pend_n) return;
@@ -924,26 +991,34 @@ static void pend_tick(void) {
   int n = 0;
   for (int i = 0; i < s_pend_n; i++) {
     PendSpawn p = s_pend[i];
-    if (p.age == 0) o1(OL_REQUEST_MODEL, p.model);
-    p.age++;
-    if ((int)o1(OL_HAS_MODEL_LOADED, p.model) && get_pos()) {
-      uint64_t a[9] = { p.model, FB(PX + p.dx), FB(PY + p.dy), FB(PZ), FB(0.0f), 0, 1, 0, 0 };
+    int done = 0;
+    if (p.h == 0 && p.nn > 0) {
+      if (p.ci < 0) p.ci = 0;
+      if (p.ci >= p.nn) continue;
+      p.h = joaat(p.nm[p.ci]);
+      p.wait = 0;
+    }
+    if (p.h && p.wait == 0) o1(OL_REQUEST_MODEL, p.h);
+    p.age++; p.wait++;
+    if (p.h && (int)o1(OL_HAS_MODEL_LOADED, p.h) && get_pos()) {
+      uint64_t a[9] = { p.h, FB(PX + p.dx), FB(PY + p.dy), FB(PZ + 0.25f), FB(0.0f), 0, 1, 0, 0 };
       int ped = (int)ocall(OL_CREATE_PED, a, 9);
       if (ped) {
         uint64_t m[3] = { (uint32_t)ped, 1, 1 };
         ocall(OL_SET_ENTITY_AS_MISSION, m, 3);
         if (ol_peds_n < 48) ol_peds[ol_peds_n++] = ped;
-        continue;
+        done = 1;
       }
     }
-    if (p.age < 240) s_pend[n++] = p;
+    if (done) continue;
+    if (p.nn > 0 && p.wait > 45) { p.ci++; p.h = 0; if (p.ci >= p.nn) continue; }
+    if (p.age < 360) s_pend[n++] = p;
   }
   s_pend_n = n;
 }
 
-/* v13: lift pickup a bit above ground so it is visible and pickable */
 static int spawn_pickup(uint32_t hash, float dx, float dy, int amount) {
-  if (!get_pos()) return 0;
+  if (!hash || !get_pos()) return 0;
   uint64_t a[11] = { hash, FB(PX + dx), FB(PY + dy), FB(PZ + 0.35f), 0,
                      (uint64_t)(uint32_t)amount, 0, 1, 0, 0, 0 };
   int h = (int)ocall(OL_CREATE_AMBIENT_PICKUP, a, 11);
@@ -958,6 +1033,70 @@ static int spawn_pickup(uint32_t hash, float dx, float dy, int amount) {
 static void kill_peds_quiet(void) {
   for (int i = 0; i < ol_peds_n; i++)
     if (ol_peds[i]) { uint64_t a[2] = { (uint32_t)ol_peds[i], 0 }; ocall(OL_SET_ENTITY_HEALTH, a, 2); }
+}
+
+/* collector: try name hashes one by one; fall back to money bags */
+static void col_spawn(const char *const *nm, int n, const char *label) {
+  if (!ol_base || !get_pos()) { ol_say("Collector: no coords"); return; }
+  int ok = 0;
+  for (int i = 0; i < 10; i++) {
+    float dx = RING[(i * 3) & 15][0] * 1.4f, dy = RING[(i * 3) & 15][1] * 1.4f;
+    int h = 0;
+    for (int k = 0; k < n && !h; k++) h = spawn_pickup(joaat(nm[k]), dx, dy, 1);
+    if (h) ok++;
+  }
+  if (!ok)
+    for (int i = 0; i < 5; i++)
+      spawn_pickup(PK_MONEY, RING[(i * 3) & 15][0] * 1.4f, RING[(i * 3) & 15][1] * 1.4f, 1000);
+  snprintf(o_msg, sizeof o_msg, "%s x%d", label, ok ? ok : 5);
+}
+void ol_col_coins(void) {
+  static const char *const N[] = { "collector_coin", "coin_silver", "coin_gold", "coin" };
+  col_spawn(N, (int)(sizeof N / sizeof N[0]), "Coins");
+}
+void ol_col_rings(void) {
+  static const char *const N[] = { "collector_ring", "ring_gold", "ring" };
+  col_spawn(N, (int)(sizeof N / sizeof N[0]), "Rings");
+}
+void ol_col_cards(void) {
+  static const char *const N[] = { "tarot_card", "collector_card", "card_tarot" };
+  col_spawn(N, (int)(sizeof N / sizeof N[0]), "Cards");
+}
+void ol_col_arrows(void) {
+  static const char *const N[] = { "collector_arrowhead", "arrowhead", "arrow_head" };
+  col_spawn(N, (int)(sizeof N / sizeof N[0]), "Arrowheads");
+}
+void ol_col_full(void) {
+  ol_col_coins(); ol_col_rings(); ol_col_cards(); ol_col_arrows();
+  ol_say("Collector full set");
+}
+void ol_gold_pile(void) {
+  if (!ol_base || !get_pos()) { ol_say("Gold: no coords"); return; }
+  static const char *const G[] = { "gold_bar", "goldbar", "mp_gold_bar", "gold", "gold_nugget", "nugget" };
+  int ok = 0;
+  for (int i = 0; i < 8; i++) {
+    float dx = RING[(i * 2) & 15][0] * 1.2f, dy = RING[(i * 2) & 15][1] * 1.2f;
+    for (unsigned k = 0; k < sizeof G / sizeof G[0]; k++)
+      if (spawn_pickup(joaat(G[k]), dx, dy, 1)) { ok++; break; }
+  }
+  if (!ok)
+    for (int i = 0; i < 4; i++)
+      spawn_pickup(PK_MONEY, RING[(i * 4) & 15][0] * 1.2f, RING[(i * 4) & 15][1] * 1.2f, 5000);
+  snprintf(o_msg, sizeof o_msg, "Gold x%d", ok ? ok : 4);
+}
+void ol_treasure(void) {
+  if (!ol_base || !get_pos()) { ol_say("Treasure: no coords"); return; }
+  static const char *const G[] = { "gold_bar", "goldbar", "mp_gold_bar", "gold" };
+  int ok = 0;
+  for (int i = 0; i < 8; i++)
+    if (spawn_pickup(PK_MONEY, RING[(i * 2) & 15][0] * 1.1f, RING[(i * 2) & 15][1] * 1.1f, 25000)) ok++;
+  for (int i = 0; i < 4; i++) {
+    float dx = RING[(i * 4) & 15][0] * 1.7f, dy = RING[(i * 4) & 15][1] * 1.7f;
+    for (unsigned k = 0; k < sizeof G / sizeof G[0]; k++)
+      if (spawn_pickup(joaat(G[k]), dx, dy, 1)) { ok++; break; }
+  }
+  spawn_pickup(PK_HEALTH, 0.0f, 1.6f, 0);
+  snprintf(o_msg, sizeof o_msg, "Treasure x%d", ok);
 }
 
 void ol_loot(void) {
@@ -1030,7 +1169,7 @@ void ol_tick(void) {
   }
   if (ol_xpstat_on && (f % 20) == 0) stat_add(ST_XP, 500);
   if (ol_xploop_on && (f % 45) == 0) { kill_peds_quiet(); ol_peds_n = 0; }
-  if (ol_xploop_on && (f % 20) == 0 && s_pend_n < 4) {
+  if (ol_xploop_on && (f % 20) == 0 && s_pend_n < 6) {
     static int xi = 0;
     pend_add(PED_DEER, RING[(xi * 5) & 15][0] * 2.6f, RING[(xi * 5) & 15][1] * 2.6f);
     xi = (xi + 1) % 3;
@@ -1049,13 +1188,25 @@ int ol_cmd(const char *line) {
   if (sscanf(b, "rank %d", &a) == 1)   { stat_add(ST_RANK, a);  snprintf(o_msg, sizeof o_msg, "RANK +%d", a); return 1; }
   if (sscanf(b, "gold %d", &a) == 1)   { stat_add(ST_GOLD, a);  snprintf(o_msg, sizeof o_msg, "GOLD +%d", a); return 1; }
   if (sscanf(b, "loot %d", &a) == 1)   { a %= 7; if (a < 0) a += 7; ol_step = a; ol_loot(); return 1; }
-  if (!strcmp(b, "loot"))   { ol_loot();     return 1; }
-  if (!strcmp(b, "deer"))   { ol_deer();     return 1; }
-  if (!strcmp(b, "bear"))   { ol_bear();     return 1; }
-  if (!strcmp(b, "cougar")) { ol_cougar();   return 1; }
-  if (!strcmp(b, "elk"))    { ol_elk();      return 1; }
-  if (!strcmp(b, "kill"))   { ol_kill_all(); return 1; }
-  if (!strcmp(b, "clear"))  { ol_clear();    return 1; }
+  if (!strcmp(b, "loot"))      { ol_loot();      return 1; }
+  if (!strcmp(b, "deer"))      { ol_deer();      return 1; }
+  if (!strcmp(b, "bear"))      { ol_bear();      return 1; }
+  if (!strcmp(b, "cougar"))    { ol_cougar();    return 1; }
+  if (!strcmp(b, "elk"))       { ol_elk();       return 1; }
+  if (!strcmp(b, "kill"))      { ol_kill_all();  return 1; }
+  if (!strcmp(b, "clear"))     { ol_clear();     return 1; }
+  if (!strcmp(b, "treasure"))  { ol_treasure();  return 1; }
+  if (!strcmp(b, "goldpile"))  { ol_gold_pile(); return 1; }
+  if (!strcmp(b, "coins"))     { ol_col_coins(); return 1; }
+  if (!strcmp(b, "rings"))     { ol_col_rings(); return 1; }
+  if (!strcmp(b, "cards"))     { ol_col_cards(); return 1; }
+  if (!strcmp(b, "arrows"))    { ol_col_arrows();return 1; }
+  if (!strcmp(b, "colset"))    { ol_col_full();  return 1; }
+  if (!strncmp(b, "ped ", 4)) {
+    const char *one[1] = { b + 4 };
+    pend_add_names(one, 1, 4.5f, 0.0f);
+    snprintf(o_msg, sizeof o_msg, "ped %s queued", b + 4); return 1;
+  }
   if (!strncmp(b, "rain ", 5))  { ol_rain_on   = atoi(b + 5) ? 1 : 0; snprintf(o_msg, sizeof o_msg, "rain %d", ol_rain_on); return 1; }
   if (!strncmp(b, "xploop ", 7)){ ol_xploop_on = atoi(b + 7) ? 1 : 0; snprintf(o_msg, sizeof o_msg, "xploop %d", ol_xploop_on); return 1; }
   if (!strncmp(b, "xpstat ", 7)){ ol_xpstat_on = atoi(b + 7) ? 1 : 0; snprintf(o_msg, sizeof o_msg, "xpstat %d", ol_xpstat_on); return 1; }
@@ -1099,81 +1250,145 @@ void ol_init(uint64_t base, int is_eu) {
   memset(ol_ok, 0, sizeof ol_ok);
 }
 
-/* ---------- command table (order matters: categories are ranges) ---------- */
+/* ---------- legendary animals (name candidates, first loadable wins) ---------- */
+static const char *const LM_BEAR[]   = { "a_c_bear_legendary_01", "a_c_bear_01" };
+static const char *const LM_BISON[]  = { "a_c_bison_legendary_01", "a_c_bison_01" };
+static const char *const LM_BOAR[]   = { "a_c_boar_legendary_01", "a_c_boar_01" };
+static const char *const LM_BUCK[]   = { "a_c_buck_legendary_01", "a_c_deer_legendary_01", "a_c_deer_01" };
+static const char *const LM_COUGAR[] = { "a_c_cougar_legendary_01", "a_c_cougar_01" };
+static const char *const LM_COYOTE[] = { "a_c_coyote_legendary_01", "a_c_coyote_01" };
+static const char *const LM_ELK[]    = { "a_c_elk_legendary_01", "a_c_elk_01" };
+static const char *const LM_FOX[]    = { "a_c_fox_legendary_01", "a_c_fox_01" };
+static const char *const LM_GATOR[]  = { "a_c_alligator_legendary_01", "a_c_alligator_01" };
+static const char *const LM_IBEX[]   = { "a_c_ibex_legendary_01", "a_c_ibex_01" };
+static const char *const LM_MOOSE[]  = { "a_c_moose_legendary_01", "a_c_moose_01" };
+static const char *const LM_PANTH[]  = { "a_c_panther_legendary_01", "a_c_panther_01" };
+static const char *const LM_RAM[]    = { "a_c_bighornram_legendary_01", "a_c_bighorn_ram_legendary_01", "a_c_bighornram_01" };
+static const char *const LM_WOLF[]   = { "a_c_wolf_legendary_01", "a_c_wolf_01" };
+
+#define LEG(fn, arr, txt) static void fn(void) { \
+  pend_add_names((arr), (int)(sizeof(arr) / sizeof((arr)[0])), 4.5f, 0.0f); ol_say(txt); }
+LEG(leg_bear,   LM_BEAR,   "Legendary Bear queued")
+LEG(leg_bison,  LM_BISON,  "Legendary Bison queued")
+LEG(leg_boar,   LM_BOAR,   "Legendary Boar queued")
+LEG(leg_buck,   LM_BUCK,   "Legendary Buck queued")
+LEG(leg_cougar, LM_COUGAR, "Legendary Cougar queued")
+LEG(leg_coyote, LM_COYOTE, "Legendary Coyote queued")
+LEG(leg_elk,    LM_ELK,    "Legendary Elk queued")
+LEG(leg_fox,    LM_FOX,    "Legendary Fox queued")
+LEG(leg_gator,  LM_GATOR,  "Legendary Gator queued")
+LEG(leg_ibex,   LM_IBEX,   "Legendary Ibex queued")
+LEG(leg_moose,  LM_MOOSE,  "Legendary Moose queued")
+LEG(leg_panth,  LM_PANTH,  "Legendary Panther queued")
+LEG(leg_ram,    LM_RAM,    "Legendary Ram queued")
+LEG(leg_wolf,   LM_WOLF,   "Legendary Wolf queued")
+
+/* ---------- command table ---------- */
 static void build_cmd_table(void) {
   static const PatchCmd t[] = {
-    /* PLAYER 0..14 */
-    { "God Mode",               0, &g_ps.god,            0 },
-    { "Never Wanted",           0, &g_ps.never_wanted,   0 },
-    { "Super Run",              0, &g_ps.super_run,      0 },
-    { "Super Swim",             0, &g_ps.super_swim,     0 },
-    { "Super Jump",             0, &g_ps.super_jump,     0 },
-    { "Invisibility",           0, &g_ps.invisible,      0 },
-    { "Slow Motion",            0, &g_ps.slow_mo,        0 },
-    { "Unlimited Stamina",      0, &g_ps.inf_stamina,    0 },
-    { "Unlimited Dead Eye",     0, &g_ps.inf_deadeye,    0 },
-    { "Player Ignore",          0, &g_ps.ignore,         0 },
-    { "Remove Satchel",         0, &g_ps.no_satchel,     0 },
-    { "Heal + Full Cores",      1, 0, act_heal },
-    { "Clean Player",           1, 0, act_clean },
-    { "Self Kill",              1, 0, act_kill_self },
-    { "Horse Bonding Max",      1, 0, act_bond },
-    /* WEAPONS 15..28 */
-    { "Infinite Ammo",          0, &g_ps.inf_ammo,       0 },
-    { "One Hit Kill",           0, &g_ps.one_hit,        0 },
-    { "Teleport Gun",           0, &g_ps.tp_gun,         0 },
-    { "Rapid Fire",             0, &g_ps.rapid_fire,     0 },
-    { "Perfect Accuracy",       0, &g_ps.accuracy,       0 },
-    { "Explosive Bullets",      0, &g_ps.explosive,      0 },
-    { "Give All Weapons",       1, 0, act_give_weapons },
-    { "Give All Ammo",          1, 0, act_give_ammo },
-    { "Max Upgrade Weapons",    1, 0, act_max_upgrade },
-    { "Equip Semi-Auto",        1, 0, act_semiauto },
-    { "Equip Best Weapon",      1, 0, act_equip_best },
-    { "Dual Wield ON",          1, 0, act_dual_on },
-    { "Dual Wield OFF",         1, 0, act_dual_off },
-    { "Take All Weapons",       1, 0, act_take_weapons },
-    /* HORSE 29..32 */
-    { "Horse God",              0, &g_ps.h_god,          0 },
-    { "Horse Infinite Stamina", 0, &g_ps.h_stamina,      0 },
-    { "Horse Invisible",        0, &g_ps.h_invis,        0 },
-    { "Horse Super Run",        0, &g_ps.h_run,          0 },
-    /* WORLD 33..45 */
-    { "Freeze Time",            0, &g_ps.freeze_time,    0 },
-    { "Freeze Weather",         0, &g_ps.freeze_weather, 0 },
-    { "Add Money (step)",       1, 0, act_money },
-    { "Money Step: Cycle",      1, 0, act_money_cycle },
-    { "Honor +50",              1, 0, act_hon_up },
-    { "Honor -50",              1, 0, act_hon_down },
-    { "Honor Max",              1, 0, act_hon_max },
-    { "Honor Min",              1, 0, act_hon_min },
-    { "Weather: Apply",         1, 0, act_weather },
-    { "Weather: Next",          1, 0, act_weather_next },
-    { "Time: Night 22:00",      1, 0, act_t_night },
-    { "Time: Noon 12:00",       1, 0, act_t_noon },
-    { "Time: Dawn 06:00",       1, 0, act_t_dawn },
-    /* ONLINE 46..60 */
-    { "* Loot Chest",           1, 0, ol_loot },
-    { "Money Bag x1",           1, 0, ol_money1 },
-    { "Money Step",             1, 0, ol_money_step },
-    { "Money Rain (loop)",      0, &ol_rain_on, 0 },
-    { "Deer x5",                1, 0, ol_deer },
-    { "Bear",                   1, 0, ol_bear },
-    { "Cougar",                 1, 0, ol_cougar },
-    { "Elk + Moose",            1, 0, ol_elk },
-    { "Kill Spawned",           1, 0, ol_kill_all },
-    { "Clear Spawned",          1, 0, ol_clear },
-    { "XP Loop (deer)",         0, &ol_xploop_on, 0 },
-    { "XP Stat +500 (loop)",    0, &ol_xpstat_on, 0 },
-    { "XP Stat +5000",          1, 0, ol_xp_big },
-    { "Rank Stat +1",           1, 0, ol_rank_add },
-    { "Gold Stat +100",         1, 0, ol_gold_stat },
+    /* PLAYER */
+    { "God Mode",               0, &g_ps.god,            0, C_PLAYER },
+    { "Never Wanted",           0, &g_ps.never_wanted,   0, C_PLAYER },
+    { "Super Run",              0, &g_ps.super_run,      0, C_PLAYER },
+    { "Super Swim",             0, &g_ps.super_swim,     0, C_PLAYER },
+    { "Super Jump",             0, &g_ps.super_jump,     0, C_PLAYER },
+    { "Invisibility",           0, &g_ps.invisible,      0, C_PLAYER },
+    { "Slow Motion",            0, &g_ps.slow_mo,        0, C_PLAYER },
+    { "Unlimited Stamina",      0, &g_ps.inf_stamina,    0, C_PLAYER },
+    { "Unlimited Dead Eye",     0, &g_ps.inf_deadeye,    0, C_PLAYER },
+    { "Player Ignore",          0, &g_ps.ignore,         0, C_PLAYER },
+    { "Remove Satchel",         0, &g_ps.no_satchel,     0, C_PLAYER },
+    { "Heal + Full Cores",      1, 0, act_heal,              C_PLAYER },
+    { "Clean Player",           1, 0, act_clean,             C_PLAYER },
+    { "Self Kill",              1, 0, act_kill_self,         C_PLAYER },
+    { "Horse Bonding Max",      1, 0, act_bond,              C_PLAYER },
+    /* WEAPONS */
+    { "Infinite Ammo",          0, &g_ps.inf_ammo,       0, C_WEAPONS },
+    { "One Hit Kill",           0, &g_ps.one_hit,        0, C_WEAPONS },
+    { "Teleport Gun",           0, &g_ps.tp_gun,         0, C_WEAPONS },
+    { "Rapid Fire",             0, &g_ps.rapid_fire,     0, C_WEAPONS },
+    { "Perfect Accuracy",       0, &g_ps.accuracy,       0, C_WEAPONS },
+    { "Explosive Bullets",      0, &g_ps.explosive,      0, C_WEAPONS },
+    { "Give All Weapons",       1, 0, act_give_weapons,      C_WEAPONS },
+    { "Give All Ammo",          1, 0, act_give_ammo,         C_WEAPONS },
+    { "Max Upgrade Weapons",    1, 0, act_max_upgrade,       C_WEAPONS },
+    { "Equip Semi-Auto",        1, 0, act_semiauto,          C_WEAPONS },
+    { "Equip Best Weapon",      1, 0, act_equip_best,        C_WEAPONS },
+    { "Dual Wield ON",          1, 0, act_dual_on,           C_WEAPONS },
+    { "Dual Wield OFF",         1, 0, act_dual_off,          C_WEAPONS },
+    { "Take All Weapons",       1, 0, act_take_weapons,      C_WEAPONS },
+    /* HORSE */
+    { "Horse God",              0, &g_ps.h_god,          0, C_HORSE },
+    { "Horse Infinite Stamina", 0, &g_ps.h_stamina,      0, C_HORSE },
+    { "Horse Invisible",        0, &g_ps.h_invis,        0, C_HORSE },
+    { "Horse Super Run",        0, &g_ps.h_run,          0, C_HORSE },
+    /* WORLD */
+    { "Freeze Time",            0, &g_ps.freeze_time,    0, C_WORLD },
+    { "Freeze Weather",         0, &g_ps.freeze_weather, 0, C_WORLD },
+    { "Add Money (step)",       1, 0, act_money,             C_WORLD },
+    { "Money Step: Cycle",      1, 0, act_money_cycle,       C_WORLD },
+    { "Honor +50",              1, 0, act_hon_up,            C_WORLD },
+    { "Honor -50",              1, 0, act_hon_down,          C_WORLD },
+    { "Honor Max",              1, 0, act_hon_max,           C_WORLD },
+    { "Honor Min",              1, 0, act_hon_min,           C_WORLD },
+    { "Weather: Apply",         1, 0, act_weather,           C_WORLD },
+    { "Weather: Next",          1, 0, act_weather_next,      C_WORLD },
+    { "Time: Night 22:00",      1, 0, act_t_night,           C_WORLD },
+    { "Time: Noon 12:00",       1, 0, act_t_noon,            C_WORLD },
+    { "Time: Dawn 06:00",       1, 0, act_t_dawn,            C_WORLD },
+    /* ONLINE */
+    { "* Loot Chest",           1, 0, ol_loot,               C_ONLINE },
+    { "Money Bag x1",           1, 0, ol_money1,             C_ONLINE },
+    { "Money Step",             1, 0, ol_money_step,         C_ONLINE },
+    { "Money Rain (loop)",      0, &ol_rain_on,          0, C_ONLINE },
+    { "Deer x5",                1, 0, ol_deer,               C_ONLINE },
+    { "Bear",                   1, 0, ol_bear,               C_ONLINE },
+    { "Cougar",                 1, 0, ol_cougar,             C_ONLINE },
+    { "Elk + Moose",            1, 0, ol_elk,                C_ONLINE },
+    { "Kill Spawned",           1, 0, ol_kill_all,           C_ONLINE },
+    { "Clear Spawned",          1, 0, ol_clear,              C_ONLINE },
+    { "XP Loop (deer)",         0, &ol_xploop_on,        0, C_ONLINE },
+    { "XP Stat +500 (loop)",    0, &ol_xpstat_on,        0, C_ONLINE },
+    { "XP Stat +5000",          1, 0, ol_xp_big,             C_ONLINE },
+    { "Rank Stat +1",           1, 0, ol_rank_add,           C_ONLINE },
+    { "Gold Stat +100",         1, 0, ol_gold_stat,          C_ONLINE },
+    /* LEGENDARY */
+    { "Legendary Bear",         1, 0, leg_bear,              C_LEGEND },
+    { "Legendary Bison",        1, 0, leg_bison,             C_LEGEND },
+    { "Legendary Boar",         1, 0, leg_boar,              C_LEGEND },
+    { "Legendary Buck",         1, 0, leg_buck,              C_LEGEND },
+    { "Legendary Cougar",       1, 0, leg_cougar,            C_LEGEND },
+    { "Legendary Coyote",       1, 0, leg_coyote,            C_LEGEND },
+    { "Legendary Elk",          1, 0, leg_elk,               C_LEGEND },
+    { "Legendary Fox",          1, 0, leg_fox,               C_LEGEND },
+    { "Legendary Gator",        1, 0, leg_gator,             C_LEGEND },
+    { "Legendary Ibex",         1, 0, leg_ibex,              C_LEGEND },
+    { "Legendary Moose",        1, 0, leg_moose,             C_LEGEND },
+    { "Legendary Panther",      1, 0, leg_panth,             C_LEGEND },
+    { "Legendary Ram",          1, 0, leg_ram,               C_LEGEND },
+    { "Legendary Wolf",         1, 0, leg_wolf,              C_LEGEND },
+    /* COLLECTOR */
+    { "Collector: Coins",       1, 0, ol_col_coins,          C_COLLECT },
+    { "Collector: Rings",       1, 0, ol_col_rings,          C_COLLECT },
+    { "Collector: Cards",       1, 0, ol_col_cards,          C_COLLECT },
+    { "Collector: Arrowheads",  1, 0, ol_col_arrows,         C_COLLECT },
+    { "Collector: Full Set",    1, 0, ol_col_full,           C_COLLECT },
+    { "Treasure Chest",         1, 0, ol_treasure,           C_COLLECT },
+    { "Gold Pile",              1, 0, ol_gold_pile,          C_COLLECT },
   };
   int n = (int)(sizeof(t) / sizeof(t[0]));
   int cap = (int)(sizeof(g_cmd) / sizeof(g_cmd[0]));
   if (n > cap) n = cap;
   memcpy(g_cmd, t, (size_t)n * sizeof(PatchCmd));
   g_cmd_n = n;
+
+  for (int c = 0; c < NCAT; c++) { CATS[c].name = CAT_NAME[c]; CATS[c].first = 0; CATS[c].count = 0; }
+  for (int i = 0; i < g_cmd_n; i++) {
+    int c = g_cmd[i].cat;
+    if (c < 0 || c >= NCAT) continue;
+    if (CATS[c].count == 0) CATS[c].first = i;
+    CATS[c].count++;
+  }
 }
 
 void patches_activate(int i) {
@@ -1257,17 +1472,16 @@ static uint32_t read_buttons(void) {
   return b;
 }
 
-/* ================== DRAWN MENU (ACE-High style) ================== */
-/* colors are 0xRRGGBBAA */
-#define C_TITLE  0xFFFFFFFFu
-#define C_ITEM   0xD6D6D6ECu
-#define C_DIM    0x9C9C9CBEu
-#define C_RED    0xBE1D1DFFu
-#define C_REDSEL 0xA81A1AE0u
-#define C_PANEL  0x06060AE8u
-#define C_STRIP  0x141418FFu
-#define C_ON     0x8CE68CFFu
-#define C_RUN    0xE0C179FFu
+/* ================== CATALINA : black submenu UI ================== */
+#define C_BG    0x020202F0u
+#define C_HDR   0x000000FFu
+#define C_LINE  0xFFFFFF44u
+#define C_SEL   0x1C1C1CF4u
+#define C_BAR   0xFFFFFFFFu
+#define C_TXT   0xE9E9E9FFu
+#define C_DIM   0x8E8E8EB4u
+#define C_ON    0x9FE59FFFu
+#define C_RUN   0xE8CC82FFu
 
 static void ui_text(float x, float y, float sc, uint32_t rgba, const char *s) {
   if (!g_ok[N_BG_TEXT] || !s) return;
@@ -1286,7 +1500,6 @@ static void ui_text(float x, float y, float sc, uint32_t rgba, const char *s) {
   uint64_t a[3] = { (uint64_t)(uintptr_t)use, F(x), F(y) };
   call_nat(N_BG_TEXT, a, 3);
 }
-/* top-left coords → DRAW_RECT takes the center */
 static void ui_rect(float x, float y, float w, float h, uint32_t rgba) {
   if (!g_ok[N_DRAW_RECT]) return;
   uint64_t a[10] = { F(x + w * 0.5f), F(y + h * 0.5f), F(w), F(h),
@@ -1294,29 +1507,19 @@ static void ui_rect(float x, float y, float w, float h, uint32_t rgba) {
     (uint64_t)((rgba >> 8) & 0xFFu),  (uint64_t)(rgba & 0xFFu), 0, 0 };
   call_nat(N_DRAW_RECT, a, 10);
 }
-
 static int ui_ready(void) { return g_ok[N_BG_TEXT] ? 1 : 0; }
 
-typedef struct { const char *name; int first, last; } Cat;
-#define NCAT 5
-static const Cat CATS[NCAT] = {
-  { "PLAYER",  0, 14 },
-  { "WEAPONS", 15, 28 },
-  { "HORSE",   29, 32 },
-  { "WORLD",   33, 45 },
-  { "ONLINE",  46, 60 },
-};
-
 #define UI_X    0.032f
-#define UI_Y    0.050f
-#define UI_W    0.250f
-#define H_HDR   0.050f
+#define UI_Y    0.048f
+#define UI_W    0.262f
+#define H_HDR   0.055f
 #define H_TAB   0.028f
 #define H_ROW   0.0300f
 #define ROW_VIS 11
 #define H_FTR   0.034f
 
-static int      s_open = 0, s_cat = 0, s_sel = 0, s_scroll = 0, s_combo = 0;
+static int      s_open = 0, s_level = 0, s_catSel = 0, s_sel = 0, s_scroll = 0, s_combo = 0;
+static int      s_hold = 0;
 static uint32_t s_prev = 0;
 static char     s_toast[56];
 static int      s_toast_f = 0;
@@ -1324,10 +1527,11 @@ static int      s_toast_f = 0;
 static void toast(const char *t) {
   int i = 0; if (!t) t = "";
   while (t[i] && i < (int)sizeof s_toast - 1) { s_toast[i] = t[i]; i++; }
-  s_toast[i] = 0; s_toast_f = 100;
+  s_toast[i] = 0; s_toast_f = 110;
 }
 static void say_cur(void) {
   if (ui_ready() || !g_cmd_n) return;
+  if (s_level == 0) { notify("CAT > %s", CATS[s_catSel].name); return; }
   if (s_sel < 0 || s_sel >= g_cmd_n) s_sel = 0;
   const PatchCmd *c = &g_cmd[s_sel];
   notify("%s : %s", c->name ? c->name : "?",
@@ -1344,122 +1548,156 @@ static void menu_frame(uint32_t b) {
   if (combo && !s_combo) {
     s_combo = 1;
     s_open = !s_open;
-    if (s_open) {
-      const Cat *ct = &CATS[s_cat];
-      if (s_sel < ct->first || s_sel > ct->last) s_sel = ct->first;
-      s_scroll = 0;
-      toast("MENU OPEN");
-      say_cur();
-    } else toast("MENU CLOSED");
+    if (s_open) { s_level = 0; s_scroll = 0; s_hold = 0; toast("CATALINA"); }
+    else toast("CLOSED");
+    say_cur();
     return;
   }
   s_combo = combo;
-  if (!s_open) return;
+  if (!s_open) { s_hold = 0; return; }
 
-  const Cat *ct = &CATS[s_cat];
-  int step = (b & B_L1) ? 5 : 1;
-  if (jp & B_DOWN)       { s_sel += step; if (s_sel > ct->last) s_sel = ct->first; say_cur(); }
-  else if (jp & B_UP)    { s_sel -= step; if (s_sel < ct->first) s_sel = ct->last; say_cur(); }
-  else if (jp & B_RIGHT) { s_cat = (s_cat + 1) % NCAT; s_sel = CATS[s_cat].first; s_scroll = 0; toast(CATS[s_cat].name); say_cur(); }
-  else if (jp & B_LEFT)  { s_cat = (s_cat + NCAT - 1) % NCAT; s_sel = CATS[s_cat].first; s_scroll = 0; toast(CATS[s_cat].name); say_cur(); }
-  else if (jp & B_CROSS) {
-    if (s_sel >= 0 && s_sel < g_cmd_n) {
-      patches_activate(s_sel);
-      char t[48]; int p = 0;
-      p = s_n(t, (int)sizeof t, p, g_cmd[s_sel].name ? g_cmd[s_sel].name : "?");
-      p = s_n(t, (int)sizeof t, p, "  ");
-      p = s_n(t, (int)sizeof t, p, g_cmd[s_sel].kind == 0
-               ? ((g_cmd[s_sel].flag && *g_cmd[s_sel].flag) ? "ON" : "OFF") : "RUN");
-      t[p] = 0;
-      toast(t);
-      if (!ui_ready()) notify("%s", t);
-    }
-  } else if (jp & B_CIRCLE) { s_open = 0; toast("MENU CLOSED"); }
+  int move = 0;
+  if (jp & B_DOWN)      { move = 1;  s_hold = 0; }
+  else if (jp & B_UP)   { move = -1; s_hold = 0; }
+  else if (b & (B_UP | B_DOWN)) {
+    s_hold++;
+    if (s_hold > 8 && (s_hold & 1) == 0) move = (b & B_DOWN) ? 1 : -1;
+  } else s_hold = 0;
+
+  if (s_level == 0) {
+    if (move) { s_catSel = (s_catSel + NCAT + move) % NCAT; s_scroll = 0; toast(CATS[s_catSel].name); }
+    else if (jp & B_RIGHT) { s_catSel = (s_catSel + 1) % NCAT; s_scroll = 0; toast(CATS[s_catSel].name); }
+    else if (jp & B_LEFT)  { s_catSel = (s_catSel + NCAT - 1) % NCAT; s_scroll = 0; toast(CATS[s_catSel].name); }
+    else if (jp & B_CROSS) {
+      s_level = 1; s_sel = CATS[s_catSel].first; s_scroll = 0;
+      toast(CATS[s_catSel].name);
+      say_cur();
+    } else if (jp & B_CIRCLE) { s_open = 0; toast("CLOSED"); }
+  } else {
+    int first = CATS[s_catSel].first, cnt = CATS[s_catSel].count, last = first + cnt - 1;
+    if (move) {
+      s_sel += move;
+      if (s_sel > last) s_sel = first;
+      if (s_sel < first) s_sel = last;
+      say_cur();
+    } else if (jp & B_RIGHT) { s_catSel = (s_catSel + 1) % NCAT; s_sel = CATS[s_catSel].first; s_scroll = 0; toast(CATS[s_catSel].name); }
+    else if (jp & B_LEFT)  { s_catSel = (s_catSel + NCAT - 1) % NCAT; s_sel = CATS[s_catSel].first; s_scroll = 0; toast(CATS[s_catSel].name); }
+    else if (jp & B_CROSS) {
+      if (s_sel >= 0 && s_sel < g_cmd_n) {
+        patches_activate(s_sel);
+        char t[52]; int p = 0;
+        p = s_n(t, (int)sizeof t, p, g_cmd[s_sel].name ? g_cmd[s_sel].name : "?");
+        p = s_n(t, (int)sizeof t, p, "  ");
+        p = s_n(t, (int)sizeof t, p, g_cmd[s_sel].kind == 0
+                 ? ((g_cmd[s_sel].flag && *g_cmd[s_sel].flag) ? "ON" : "OFF") : "RUN");
+        t[p] = 0;
+        toast(t);
+        if (!ui_ready()) notify("%s", t);
+      }
+    } else if (jp & B_CIRCLE) { s_level = 0; s_scroll = 0; toast("BACK"); }
+  }
 }
 
 static void ui_render(void) {
   if (s_toast_f > 0) s_toast_f--;
   if (!ui_ready() || !g_cmd_n) return;
 
-  if (!s_open) {
-    ui_rect(UI_X, 0.952f, 0.150f, 0.030f, 0x00000090u);
-    ui_text(UI_X + 0.008f, 0.957f, 0.24f, 0xD8D8D8C8u, "RDR2 MENU  R1+O");
-    return;
-  }
+  /* v15: nothing is drawn while the menu is closed (hint bar removed) */
+  if (!s_open) return;
 
-  const Cat *ct = &CATS[s_cat];
-  int count = ct->last - ct->first + 1;
-  if (s_sel < ct->first) s_sel = ct->first;
-  if (s_sel > ct->last)  s_sel = ct->last;
-  if (s_sel < ct->first + s_scroll) s_scroll = s_sel - ct->first;
-  if (s_sel >= ct->first + s_scroll + ROW_VIS) s_scroll = s_sel - ct->first - ROW_VIS + 1;
-  if (s_scroll > count - ROW_VIS) s_scroll = count > ROW_VIS ? count - ROW_VIS : 0;
+  int rows_n = (s_level == 0) ? NCAT : CATS[s_catSel].count;
+  if (rows_n <= 0) return;
+  int sel = (s_level == 0) ? s_catSel : (s_sel - CATS[s_catSel].first);
+  if (sel < 0) sel = 0;
+  if (sel >= rows_n) sel = rows_n - 1;
+  if (s_level == 1) s_sel = CATS[s_catSel].first + sel;
+
+  int vis = rows_n < ROW_VIS ? rows_n : ROW_VIS;
+  if (sel < s_scroll) s_scroll = sel;
+  if (sel >= s_scroll + vis) s_scroll = sel - vis + 1;
+  if (s_scroll > rows_n - vis) s_scroll = rows_n > vis ? rows_n - vis : 0;
   if (s_scroll < 0) s_scroll = 0;
 
   const float x = UI_X, y = UI_Y, w = UI_W;
-  int vis = count < ROW_VIS ? count : ROW_VIS;
   float h_list = H_ROW * (float)vis;
-  float h_all  = H_HDR + H_TAB + h_list + H_FTR + 0.008f;
+  float h_all  = H_HDR + H_TAB + h_list + H_FTR + 0.012f;
 
-  ui_rect(x, y, w, h_all, C_PANEL);
-  ui_rect(x, y, w, H_HDR, C_RED);
-  ui_rect(x, y + H_HDR, w, H_TAB, C_STRIP);
-  ui_rect(x, y + H_HDR + H_TAB, w, 0.0020f, 0xD03030FFu);
+  /* panel */
+  ui_rect(x, y, w, h_all, C_BG);
+  ui_rect(x, y, 0.005f, h_all, C_BAR);                 /* white spine */
+  ui_rect(x, y, w, H_HDR, C_HDR);
+  ui_rect(x, y + H_HDR - 0.0025f, w, 0.0025f, C_LINE);
+  ui_rect(x, y + H_HDR + H_TAB - 0.0015f, w, 0.0015f, 0xFFFFFF33u);
 
-  ui_text(x + 0.012f, y + 0.010f, 0.50f, C_TITLE, "RDR2 MENU");
+  /* header: كاتلينا + CATALINA */
+  ui_text(x + 0.018f, y + 0.012f, 0.52f, 0xFFFFFFFFu, TITLE_AR);
+  ui_text(x + w - 0.080f, y + 0.019f, 0.22f, C_DIM, "CATALINA");
 
-  { char b[32]; int p = 0;
-    p = s_n(b, (int)sizeof b, p, ct->name);
-    p = s_n(b, (int)sizeof b, p, "  ");
-    p = s_u(b, (int)sizeof b, p, (unsigned long long)(s_sel - ct->first + 1), 10, 0);
-    p = s_n(b, (int)sizeof b, p, "/");
-    p = s_u(b, (int)sizeof b, p, (unsigned long long)count, 10, 0);
+  /* breadcrumb strip */
+  if (s_level == 0) {
+    char b[40]; int p = 0;
+    p = s_n(b, (int)sizeof b, p, "MENU");
     b[p] = 0;
-    ui_text(x + w - 0.082f, y + 0.016f, 0.27f, 0xFFE3E3FFu, b); }
-
-  ui_text(x + 0.008f, y + H_HDR + 0.003f, 0.26f, 0xFF4B4BFFu, "<");
-  ui_text(x + w - 0.017f, y + H_HDR + 0.003f, 0.26f, 0xFF4B4BFFu, ">");
-  { char b[32]; int p = 0;
-    p = s_n(b, (int)sizeof b, p, "[ ");
-    p = s_n(b, (int)sizeof b, p, ct->name);
-    p = s_n(b, (int)sizeof b, p, " ]");
+    ui_text(x + 0.014f, y + H_HDR + 0.004f, 0.26f, C_TXT, b);
+    ui_text(x + w - 0.017f, y + H_HDR + 0.004f, 0.24f, C_DIM, ">");
+  } else {
+    char b[48]; int p = 0;
+    p = s_n(b, (int)sizeof b, p, "MENU  >  ");
+    p = s_n(b, (int)sizeof b, p, CATS[s_catSel].name);
     b[p] = 0;
-    ui_text(x + 0.024f, y + H_HDR + 0.003f, 0.26f, 0xEAEAEAFFu, b); }
-  { char b[16]; int p = 0;
-    p = s_u(b, (int)sizeof b, p, (unsigned long long)(s_cat + 1), 10, 0);
-    p = s_n(b, (int)sizeof b, p, "/");
-    p = s_u(b, (int)sizeof b, p, (unsigned long long)NCAT, 10, 0);
-    b[p] = 0;
-    ui_text(x + w - 0.047f, y + H_HDR + 0.004f, 0.23f, C_DIM, b); }
+    ui_text(x + 0.014f, y + H_HDR + 0.004f, 0.26f, C_TXT, b);
+    char c[16]; int q = 0;
+    q = s_u(c, (int)sizeof c, q, (unsigned long long)(sel + 1), 10, 0);
+    q = s_n(c, (int)sizeof c, q, "/");
+    q = s_u(c, (int)sizeof c, q, (unsigned long long)rows_n, 10, 0);
+    c[q] = 0;
+    ui_text(x + w - 0.052f, y + H_HDR + 0.004f, 0.24f, C_DIM, c);
+  }
 
+  /* rows */
   float ry = y + H_HDR + H_TAB + 0.007f;
   for (int i = 0; i < vis; i++) {
-    int idx = ct->first + s_scroll + i;
-    if (idx > ct->last) break;
-    const PatchCmd *c = &g_cmd[idx];
-    int sel = (idx == s_sel);
-    if (sel) ui_rect(x + 0.003f, ry, w - 0.006f, H_ROW - 0.004f, C_REDSEL);
-    ui_text(x + 0.012f, ry, 0.29f, sel ? 0xFFFFFFFFu : C_ITEM, c->name ? c->name : "?");
-    const char *st = (c->kind == 0) ? ((c->flag && *c->flag) ? "ON" : "OFF") : "RUN";
-    uint32_t sc = (c->kind == 0) ? ((c->flag && *c->flag) ? C_ON : 0x8C8C8CB4u) : C_RUN;
-    ui_text(x + w - 0.042f, ry, 0.26f, sel ? sc : ((c->kind == 0 && c->flag && *c->flag) ? C_ON : 0x9A9A9AB0u), st);
+    int r = s_scroll + i;
+    if (r >= rows_n) break;
+    int is_sel = (r == sel);
+    if (is_sel) {
+      ui_rect(x + 0.006f, ry - 0.001f, w - 0.012f, H_ROW - 0.003f, C_SEL);
+      ui_rect(x + 0.006f, ry - 0.001f, 0.0035f, H_ROW - 0.003f, C_BAR);
+    }
+    if (s_level == 0) {
+      const Cat *ct = &CATS[r];
+      ui_text(x + 0.016f, ry, 0.30f, is_sel ? 0xFFFFFFFFu : C_TXT, ct->name);
+      char c[12]; int q = 0;
+      q = s_u(c, (int)sizeof c, q, (unsigned long long)ct->count, 10, 0);
+      c[q] = 0;
+      ui_text(x + w - 0.036f, ry, 0.25f, is_sel ? C_RUN : C_DIM, c);
+      if (is_sel) ui_text(x + w - 0.052f, ry, 0.25f, C_DIM, ">");
+    } else {
+      const PatchCmd *c = &g_cmd[CATS[s_catSel].first + r];
+      ui_text(x + 0.016f, ry, 0.285f, is_sel ? 0xFFFFFFFFu : C_TXT, c->name ? c->name : "?");
+      const char *st = (c->kind == 0) ? ((c->flag && *c->flag) ? "ON" : "OFF") : "RUN";
+      uint32_t sc = (c->kind == 0) ? ((c->flag && *c->flag) ? C_ON : 0x8A8A8AB4u) : C_RUN;
+      ui_text(x + w - 0.040f, ry, 0.25f, is_sel ? sc : ((c->kind == 0 && c->flag && *c->flag) ? C_ON : 0x9A9A9AB0u), st);
+    }
     ry += H_ROW;
   }
   if (s_scroll > 0)
-    ui_text(x + w - 0.014f, y + H_HDR + H_TAB + 0.002f, 0.22f, 0xEAEAEAFFu, "^");
-  if (s_scroll + vis < count)
-    ui_text(x + w - 0.014f, ry - H_ROW + 0.004f, 0.22f, 0xEAEAEAFFu, "v");
+    ui_text(x + w - 0.015f, y + H_HDR + H_TAB + 0.000f, 0.22f, 0xEAEAEAFFu, "^");
+  if (s_scroll + vis < rows_n)
+    ui_text(x + w - 0.015f, ry - H_ROW + 0.003f, 0.22f, 0xEAEAEAFFu, "v");
 
-  { float fy = y + H_HDR + H_TAB + h_list + 0.007f;
-    char b[48]; int p = 0;
-    p = s_n(b, (int)sizeof b, p, g_cmd[s_sel].kind == 0 ? "X toggle   " : "X run      ");
-    p = s_n(b, (int)sizeof b, p, "O close   L1 x5   < > cat");
-    b[p] = 0;
-    ui_text(x + 0.010f, fy, 0.22f, C_DIM, b);
-    if (s_toast_f > 0 && s_toast[0]) {
-      ui_rect(x, fy + 0.030f, w, 0.028f, 0x000000B4u);
-      ui_text(x + 0.010f, fy + 0.033f, 0.25f, C_RUN, s_toast);
-    }
+  /* footer */
+  float fy = y + H_HDR + H_TAB + h_list + 0.007f;
+  ui_rect(x, fy - 0.004f, w, 0.0015f, 0xFFFFFF2Au);    /* v15: fixed literal */
+  if (s_level == 0)
+    ui_text(x + 0.013f, fy + 0.002f, 0.215f, C_DIM, "X open    O close    < > cat");
+  else
+    ui_text(x + 0.013f, fy + 0.002f, 0.215f, C_DIM, "X run/toggle    O back    < > cat");
+
+  if (s_toast_f > 0 && s_toast[0]) {
+    ui_rect(x, fy + 0.030f, w, 0.027f, 0x000000C8u);
+    ui_rect(x, fy + 0.030f, 0.004f, 0.027f, C_BAR);
+    ui_text(x + 0.012f, fy + 0.034f, 0.245f, C_RUN, s_toast);
   }
 }
 
@@ -1494,17 +1732,25 @@ static void dump_cmds(void) {
   mkdir(DIR_CFG, 0777);
   FILE *f = fopen(F_LIST, "w");
   if (!f) return;
-  fprintf(f, "# rdr2menu v13 - %d cmds / %d cats\n", g_cmd_n, NCAT);
+  fprintf(f, "# CATALINA menu v15 - %d cmds / %d cats\n", g_cmd_n, NCAT);
   fprintf(f, "# natives ok=%d/%d rejected=%d online=%d/%d layout=%d argc@%u args@%u\n",
           g_resolved, N_COUNT, g_rejected, ol_found(), OL_COUNT, g_layout, g_off_argc, g_off_args);
   fprintf(f, "# ui display=%d scale=%d color=%d rect=%d varstr=%d\n",
           g_ok[N_BG_TEXT], g_ok[N_BG_SCALE], g_ok[N_BG_COLOR], g_ok[N_DRAW_RECT], g_ok[N_VAR_STR]);
-  fprintf(f, "# controls: R1+O (or UP+DOWN) open | UP/DOWN | L1 x5 | LEFT/RIGHT cat | X run | O close\n");
+  fprintf(f, "# controls: R1+O open | UP/DOWN | X enter/run | O back/close | < > category\n");
+  fprintf(f, "# while open: pause/move/look/attack/jump/satchel/map are blocked (disable_ctrl=%d)\n",
+          g_ok[N_DISABLE_CONTROL_ACTION]);
+  fprintf(f, "# cmd.txt extras: ped <model> | treasure | goldpile | coins | rings | cards | arrows | colset\n");
   fprintf(f, "# unresolved/rejected native ids:");
   for (int i = 0; i < N_COUNT; i++) if (!g_ok[i]) fprintf(f, " %d", i);
   fprintf(f, "\n");
-  for (int i = 0; i < g_cmd_n; i++)
-    fprintf(f, "%02d | %s | %s\n", i + 1, g_cmd[i].name, g_cmd[i].kind ? "EXEC" : "TOGGLE");
+  for (int c = 0; c < NCAT; c++) {
+    fprintf(f, "== %s (%d) ==\n", CATS[c].name, CATS[c].count);
+    for (int i = 0; i < CATS[c].count; i++) {
+      int idx = CATS[c].first + i;
+      fprintf(f, "%02d | %s | %s\n", idx + 1, g_cmd[idx].name, g_cmd[idx].kind ? "EXEC" : "TOGGLE");
+    }
+  }
   fclose(f);
 }
 
@@ -1522,10 +1768,10 @@ typedef void (*np_t)(void *);
 #endif
 
 REALIGN static void hk_native(void *ctx) {
-  Detour_Stub(&g_detour, np_t, ctx);        /* the real native always runs first */
+  Detour_Stub(&g_detour, np_t, ctx);
   if (!g_hooked) return;
   hk_calls++;
-  if (hk_calls < 16) return;                /* boot phase: touch nothing */
+  if (hk_calls < 16) return;
   if (__atomic_exchange_n(&g_busy, 1, __ATOMIC_ACQ_REL)) return;
   do {
     if (!g_cal_tried) { g_cal_tried = 1; ctx_calibrate(ctx); }
@@ -1533,13 +1779,11 @@ REALIGN static void hk_native(void *ctx) {
     hk_ticks++;
     if (hk_ticks < 3) break;
 
-    /* steps 0..3 = read-only baseline (runs every boot, safe) */
     if (g_stage == 0) { klogf("stage0 calls=%u kind=%d", hk_calls, g_hook_kind); g_stage = 1; break; }
     if (g_stage == 1) { int pl = cur_player(); klogf("stage1 player=%d", pl); g_stage = 2; break; }
     if (g_stage == 2) { int ped = cur_ped(); klogf("stage2 ped=%d ex=%d", ped, ent_exists(ped)); g_stage = 3; break; }
     if (g_stage == 3) { uint32_t b = read_buttons(); klogf("stage3 btn=%x", b); g_stage = 4; break; }
 
-    /* v13: auto-arm (no file needed). safe = hold off, arm = instant. */
     if (!g_armed) {
       int fd = open(F_ARM, O_RDONLY);
       if (fd >= 0) { close(fd); g_armed = 1; klogf("ARMED by file tick=%u", hk_ticks); }
@@ -1555,15 +1799,24 @@ REALIGN static void hk_native(void *ctx) {
       }
     }
 
-    if (g_stage == 4) { uint32_t b = read_buttons(); klogf("stage4 menu btn=%x", b); menu_frame(b); ui_render(); g_stage = 5; break; }
+    if (g_stage == 4) {
+      uint32_t b = read_buttons();
+      klogf("stage4 menu btn=%x", b);
+      menu_frame(b);
+      if (s_open) block_game();                  /* v15: lock game input while open */
+      ui_render();
+      g_stage = 5; break;
+    }
     if (g_stage == 5) { klogf("stage5 tick"); patches_tick(); klogf("stage5 ok"); g_stage = 6; break; }
 
     if (!g_hook_live) {
       g_hook_live = 1;
-      klogf("LIVE kind=%d calls=%u ui=%d", g_hook_kind, hk_calls, ui_ready());
-      notify(ui_ready() ? "rdr2menu LIVE - R1+O" : "rdr2menu LIVE - see last.log");
+      klogf("LIVE v15 kind=%d calls=%u ui=%d cats=%d cmds=%d blk=%d",
+            g_hook_kind, hk_calls, ui_ready(), NCAT, g_cmd_n, g_blk_n);
+      notify(ui_ready() ? "CATALINA LIVE - R1+O" : "CATALINA LIVE - see last.log");
     }
     menu_frame(read_buttons());
+    if (s_open) block_game();                    /* v15: lock game input while open */
     ui_render();
     patches_tick();
     if ((hk_ticks % 60) == 0) cmd_poll();
@@ -1600,18 +1853,19 @@ static int init_all(void) {
   { int d = open(F_OFF, O_RDONLY);
     if (d >= 0) { close(d); klogf("disabled by %s - no hook installed", F_OFF); return 0; } }
 
+  build_block_list();
   build_cmd_table();
-  klogf("init v13 base=%llx eu=%d ver=%s tid=%s",
+  klogf("init v15 base=%llx eu=%d ver=%s tid=%s",
         (unsigned long long)pi.base_address, is_eu, pi.version, pi.titleid);
   patches_init(pi.base_address, is_eu);
   dump_cmds();
-  notify("rdr2menu %d cmds - natives %d/%d", g_cmd_n, g_resolved, N_COUNT);
+  notify("CATALINA %d cmds - natives %d/%d", g_cmd_n, g_resolved, N_COUNT);
 
   int cand[4] = { N_GET_FRAME_COUNT, N_WAIT, N_PLAYER_PED_ID, N_GET_PLAYER_PED };
   int ok = 0;
   for (int i = 0; i < 4 && !ok; i++) ok = hk_try_install(cand[i]);
-  if (ok) notify("hook OK - loading menu...");
-  else    notify("rdr2menu: hook FAILED - see last.log");
+  if (ok) notify("hook OK - loading CATALINA...");
+  else    notify("CATALINA: hook FAILED - see last.log");
   return ok ? 0 : -1;
 }
 
