@@ -399,14 +399,21 @@ static void act_t_noon(void)  { patches_time(12, 0); }
 static void act_t_dawn(void)  { patches_time(6, 0); }
 
 static int *global_slot(int index) {
-  if (!g_eu || !g_base) return 0;
+  if (!g_eu || !g_base || index < 0) return 0;
   uint32_t blk = (uint32_t)index >> 18;
-  const volatile uint8_t *loaded = (const volatile uint8_t *)(uintptr_t)(g_base + 0x940F9B8ULL);
-  const volatile uint64_t *table = (const volatile uint64_t *)(uintptr_t)(g_base + 0x940F7B8ULL);
-  uint64_t data;
-  if (blk >= 64 || !loaded[blk]) return 0;
-  data = table[blk]; if (!data) return 0;
-  return (int *)(uintptr_t)(data + (uint32_t)(index & 0x3FFFF) * 8);
+  if (blk >= 64) return 0;
+  struct proc_rw rw; uint8_t lb = 0; uint64_t data = 0; int probe = 0;
+  memset(&rw, 0, sizeof rw);
+  rw.address = g_base + 0x940F9B8ULL + blk; rw.data = &lb; rw.length = 1;
+  if (sys_sdk_proc_rw(&rw) != 0 || !lb) return 0;
+  memset(&rw, 0, sizeof rw);
+  rw.address = g_base + 0x940F7B8ULL + (uint64_t)blk * 8; rw.data = &data; rw.length = 8;
+  if (sys_sdk_proc_rw(&rw) != 0 || data < 0x10000ULL || (data & 7)) return 0;
+  uint64_t slot = data + (uint64_t)((uint32_t)index & 0x3FFFFu) * 8;
+  memset(&rw, 0, sizeof rw);
+  rw.address = slot; rw.data = &probe; rw.length = 4;
+  if (sys_sdk_proc_rw(&rw) != 0) return 0;
+  return (int *)(uintptr_t)slot;
 }
 static int honor_limit(void) {
   volatile int *u = global_slot(7898);
@@ -519,12 +526,18 @@ void patches_tick(void) {
   if (g_ps.ignore) n2(N_SET_EVERYONE_IGNORE_PLAYER, (uint32_t)player, 1);
   else if (prev.ignore) n2(N_SET_EVERYONE_IGNORE_PLAYER, (uint32_t)player, 0);
 
-  if (g_ps.inf_ammo && ped) {
-    n2(N_SET_PED_INFINITE_AMMO_CLIP, (uint32_t)ped, 1);
-    for (int i = 0; i < NWEAPONS; i++) n3(N_SET_PED_INFINITE_AMMO, (uint32_t)ped, 1, WEAPONS[i]);
-  } else if (prev.inf_ammo && ped) {
-    n2(N_SET_PED_INFINITE_AMMO_CLIP, (uint32_t)ped, 0);
-    for (int i = 0; i < NWEAPONS; i++) n3(N_SET_PED_INFINITE_AMMO, (uint32_t)ped, 0, WEAPONS[i]);
+  { /* infinite ammo: apply on toggle / ped change only (was 80 natives every frame) */
+    static int ammo_ped = 0;
+    if (g_ps.inf_ammo != prev.inf_ammo || (g_ps.inf_ammo && ped && ped != ammo_ped)) {
+      int target = ped ? ped : ammo_ped;
+      if (target) {
+        int on = g_ps.inf_ammo ? 1 : 0;
+        n2(N_SET_PED_INFINITE_AMMO_CLIP, (uint32_t)target, (uint32_t)on);
+        for (int i = 0; i < NWEAPONS; i++)
+          n3(N_SET_PED_INFINITE_AMMO, (uint32_t)target, (uint32_t)on, WEAPONS[i]);
+      }
+      ammo_ped = ped;
+    }
   }
 
   if (g_ps.one_hit) n2(N_SET_PLAYER_WEAPON_DAMAGE_MODIFIER, (uint32_t)player, F(1000.0f));
@@ -723,9 +736,10 @@ static int spawn_pickup(uint32_t hash, float dx, float dy, int amount) {
 }
 
 static int spawn_ped_at(uint32_t model, float dx, float dy) {
-  if (!get_pos() || !ol_addr[OL_CREATE_PED]) return 0;
+  if (!get_pos() || !ol_addr[OL_CREATE_PED] || !ol_addr[OL_HAS_MODEL_LOADED]) return 0;
   o1(OL_REQUEST_MODEL, model);
-  for (int i = 0; i < 40 && !(int)o1(OL_HAS_MODEL_LOADED, model); i++) usleep(4000);
+  for (int i = 0; i < 12 && !(int)o1(OL_HAS_MODEL_LOADED, model); i++) usleep(2500);
+  if (!(int)o1(OL_HAS_MODEL_LOADED, model)) return 0;   /* model not ready: skip, next trigger retries */
   uint64_t a[9] = { model, FB(PX + dx), FB(PY + dy), FB(PZ), FB(0.0f), 0, 1, 0, 0 };
   int ped = (int)ocall(OL_CREATE_PED, a, 9);
   if (!ped) return 0;
@@ -776,7 +790,8 @@ void ol_clear(void) {
                      ocall(OL_DELETE_PED, a, 1); }
   ol_peds_n = 0;
   for (int i = 0; i < ol_objs_n; i++)
-    if (ol_objs[i]) { uint64_t a[1] = { (uint32_t)ol_objs[i] }; ocall(OL_DELETE_OBJECT, a, 1); }
+    if (ol_objs[i]) { uint64_t h = (uint32_t)ol_objs[i]; uint64_t a[1] = { (uint64_t)(uintptr_t)&h };
+                     ocall(OL_DELETE_OBJECT, a, 1); }
   ol_objs_n = 0;
   ol_say("Cleared spawned");
 }
@@ -804,10 +819,11 @@ void ol_tick(void) {
     spawn_pickup(PK_MONEY, RING[k][0] * 1.5f, RING[k][1] * 1.5f, MONEY_STEPS[ol_step % 7]);
   }
   if (ol_xpstat_on && (f % 20) == 0) stat_add(ST_XP, 500);
-  if (ol_xploop_on && (f % 45) == 0) {
-    kill_peds_quiet(); ol_peds_n = 0;
-    for (int i = 0; i < 3; i++)
-      spawn_ped_at(PED_DEER, RING[(i * 5) & 15][0] * 2.6f, RING[(i * 5) & 15][1] * 2.6f);
+  if (ol_xploop_on && (f % 45) == 0) { kill_peds_quiet(); ol_peds_n = 0; }
+  if (ol_xploop_on && (f % 15) == 0) {          /* one deer at a time = no frame freeze */
+    static int xi = 0;
+    spawn_ped_at(PED_DEER, RING[(xi * 5) & 15][0] * 2.6f, RING[(xi * 5) & 15][1] * 2.6f);
+    xi = (xi + 1) % 3;
   }
 }
 
@@ -821,7 +837,7 @@ int ol_cmd(const char *line) {
   if (sscanf(b, "xpset %d", &a) == 1)  { stat_set(ST_XP, a);    snprintf(o_msg, sizeof o_msg, "XP = %d", a); return 1; }
   if (sscanf(b, "rank %d", &a) == 1)   { stat_add(ST_RANK, a);  snprintf(o_msg, sizeof o_msg, "RANK +%d", a); return 1; }
   if (sscanf(b, "gold %d", &a) == 1)   { stat_add(ST_GOLD, a);  snprintf(o_msg, sizeof o_msg, "GOLD +%d", a); return 1; }
-  if (sscanf(b, "loot %d", &a) == 1)   { ol_step = a % 7; ol_loot(); return 1; }
+  if (sscanf(b, "loot %d", &a) == 1)   { a %= 7; if (a < 0) a += 7; ol_step = a; ol_loot(); return 1; }
   if (!strcmp(b, "loot"))   { ol_loot();     return 1; }
   if (!strcmp(b, "deer"))   { ol_deer();     return 1; }
   if (!strcmp(b, "bear"))   { ol_bear();     return 1; }
@@ -943,6 +959,7 @@ static void build_cmd_table(void) {
 
 void patches_activate(int i) {
   if (i < 0 || i >= g_cmd_n) return;
+  printf("[rdr2menu] run %d %s\n", i, g_cmd[i].name ? g_cmd[i].name : "?");
   if (g_cmd[i].kind == 0) { if (g_cmd[i].flag) *g_cmd[i].flag = !*g_cmd[i].flag; }
   else if (g_cmd[i].run) g_cmd[i].run();
 }
@@ -1069,18 +1086,29 @@ static void dump_cmds(int found, int total) {
 /* ---------- hook ---------- */
 static Detour g_detour;
 static int g_hooked = 0, g_inited = 0;
+static volatile int g_busy = 0;                 /* re-entry guard: cur_ped() -> N_GET_PLAYER_PED -> hook */
 typedef void (*np_t)(void *);
 
 static void hk_get_player_ped(void *ctx) {
-  Detour_Stub(&g_detour, np_t, ctx);
+  Detour_Stub(&g_detour, np_t, ctx);            /* always call the real native first */
+  if (g_busy) return;                            /* nested call: original already ran, just return */
+  g_busy = 1;
   static unsigned last = 0, alt = 0, t = 0;
-  unsigned f = patches_frame();
-  if (f) { if (f == last) return; last = f; }
-  else { if ((++alt & 3) != 0) return; }
+  static int first = 0;
+  if (g_addr[N_GET_FRAME_COUNT]) {
+    unsigned fr = patches_frame();
+    if (!fr) { g_busy = 0; return; }             /* game still booting / loading: touch nothing */
+    if (fr == last) { g_busy = 0; return; }      /* run once per rendered frame */
+    last = fr;
+  } else {
+    if ((++alt & 3) != 0) { g_busy = 0; return; }
+  }
+  if (!first) { first = 1; printf("[rdr2menu] hook live\n"); }
   t++;
   menu_frame(read_buttons());
   patches_tick();
   if ((t % 30) == 0) cmd_poll();
+  g_busy = 0;
 }
 
 static int init_all(void) {
@@ -1096,17 +1124,22 @@ static int init_all(void) {
   g_inited = 1;
   build_cmd_table();
   mkdir(DIR_CFG, 0777);
+  printf("[rdr2menu] init base=%llx eu=%d\n", (unsigned long long)pi.base_address, is_eu);
   patches_init(pi.base_address, is_eu);
+  printf("[rdr2menu] scan natives=%d/%d\n", patches_found(), patches_total());
   dump_cmds(patches_found(), patches_total());
   notify("rdr2menu %d cmds - natives %d/%d", g_cmd_n, patches_found(), patches_total());
 
   uint64_t gpp = patches_get_player_ped();
   if (gpp) {
     Detour_Construct(&g_detour, DetourMode_x64);
-    Detour_DetourFunction(&g_detour, gpp, (void *)hk_get_player_ped);
-    g_hooked = 1;
-    notify("hook OK - R1+O = menu");
+    void *stub = Detour_DetourFunction(&g_detour, gpp, (void *)hk_get_player_ped);
+    g_hooked = (stub != 0);
+    printf("[rdr2menu] hook %s gpp=%llx stub=%p\n", g_hooked ? "OK" : "FAIL",
+           (unsigned long long)gpp, stub);
+    notify(g_hooked ? "hook OK - R1+O = menu" : "hook FAILED - see klog");
   } else {
+    printf("[rdr2menu] GET_PLAYER_PED not resolved - no hook\n");
     notify("hook FAILED - see cmds.txt");
   }
   return 0;
