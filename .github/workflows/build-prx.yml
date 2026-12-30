@@ -1,0 +1,67 @@
+name: build-prx
+
+on:
+  push:
+    paths-ignore:
+      - 'bin/**'
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rdr2menu-v5-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm make git curl
+
+      - name: build (build.sh)
+        run: bash build.sh 2>&1 | tee build.log
+
+      - name: numbered copy + summary
+        run: |
+          cp bin/rdr2menu-v5.prx bin/rdr2menu-v5-r${{ github.run_number }}.prx
+          ls -l bin
+          echo "### rdr2menu v5 · build ${{ github.run_number }}" >> $GITHUB_STEP_SUMMARY
+          echo "Download: https://github.com/${{ github.repository }}/releases/download/v5/rdr2menu-v5.prx" >> $GITHUB_STEP_SUMMARY
+
+      - name: upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rdr2menu-v5
+          path: |
+            bin/rdr2menu-v5.prx
+            bin/rdr2menu-v5-r${{ github.run_number }}.prx
+
+      - name: delete old releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName -q '.[].tagName' > /tmp/tags.txt || true
+          while read -r t; do
+            [ -n "$t" ] && gh release delete "$t" --yes --cleanup-tag || true
+          done < /tmp/tags.txt
+
+      - name: publish release v5
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v5
+          name: "rdr2menu v5 · build ${{ github.run_number }}"
+          files: |
+            bin/rdr2menu-v5.prx
+            bin/rdr2menu-v5-r${{ github.run_number }}.prx
+          make_latest: true
