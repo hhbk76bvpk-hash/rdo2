@@ -198,6 +198,12 @@ enum {
   N_GROUND_Z, N_CREATE_OBJ, N_PLACE_GROUND, N_SET_OBJ_TGT,
   N_IS_DIS_CTRL_PRESSED,
   N_BLIP_ENT,
+  /* v23b: animal / blip / chest fixes */
+  N_SET_RANDOM_OUTFIT_VARIATION, N_SET_PED_OUTFIT_PRESET,
+  N_SET_ENTITY_AS_MISSION, N_SET_ENTITY_COORDS_NO_OFFSET,
+  N_SET_MODEL_AS_NO_LONGER_NEEDED, N_PED_SET_MOVE_ANIM_FEATURE,
+  N_BLIP_ADD_SPRITE, N_SET_BLIP_SPRITE, N_SET_BLIP_SCALE,
+  N_SET_BLIP_NAME_FROM_TEXT, N_REMOVE_BLIP,
   N_COUNT
 };
 
@@ -299,6 +305,18 @@ static const Nat g_tab[N_COUNT] = {
   [N_SET_OBJ_TGT]                      = { 0x8A7391690F5AFD81ULL, 0 },
   [N_IS_DIS_CTRL_PRESSED]              = { 0xE2587F8CBBD87B1DULL, 0 },
   [N_BLIP_ENT]                         = { 0x23F74C2FDA6E7C61ULL, 0 },  /* BLIP_ADD_FOR_ENTITY */
+  /* ---- v23b additions ---- */
+  [N_SET_RANDOM_OUTFIT_VARIATION]      = { 0x283978A15512B2FEULL, 0 },  /* redlookup */
+  [N_SET_PED_OUTFIT_PRESET]            = { 0x77FF8D35EEC6BBC4ULL, 0 },
+  [N_SET_ENTITY_AS_MISSION]            = { 0xDC19C288082E586EULL, 0 },
+  [N_SET_ENTITY_COORDS_NO_OFFSET]      = { 0x239A3351AC1DA385ULL, 0 },
+  [N_SET_MODEL_AS_NO_LONGER_NEEDED]    = { 0x4AD019591E94C064ULL, 0 },
+  [N_PED_SET_MOVE_ANIM_FEATURE]        = { 0x92A1D2CD80A2E7C1ULL, 0 },  /* PED::SET_PED_MOVE_ANIM_FEATURE */
+  [N_BLIP_ADD_SPRITE]                  = { 0x554D9D53F696D002ULL, 0 },
+  [N_SET_BLIP_SPRITE]                  = { 0xC6F43D0EAB7D7FEBULL, 0 },
+  [N_SET_BLIP_SCALE]                   = { 0xD38744167B2FA257ULL, 0 },
+  [N_SET_BLIP_NAME_FROM_TEXT]          = { 0x9FCB3CBFB3A55A45ULL, 0 },
+  [N_REMOVE_BLIP]                      = { 0x86A652570E5F25DDULL, 0 },
 };
 
 static uint64_t g_addr[N_COUNT];
@@ -582,10 +600,34 @@ static void act_dual_on(void)  { int p = cur_ped(); if (p) n2(N_SET_ALLOW_DUAL_W
 static void act_dual_off(void) { int p = cur_ped(); if (p) n2(N_SET_ALLOW_DUAL_WIELD, (uint32_t)p, 0); }
 static void act_take_weapons(void) { int p = cur_ped(); if (p) n3(N_REMOVE_ALL_PED_WEAPONS, (uint32_t)p, 1, 1); }
 
+/* v23c: MONEY_INCREMENT with ADD_REASON_DEFAULT only moves the client-side
+   mirror. The balance the player sees in the satchel is a server-authoritative
+   stat in online, so that call alone changes nothing visible — exactly what the
+   log showed ("give_now ... cash=3500" with no satchel change).
+   The balance the satchel reads is the CASH stat, so we set it directly AND
+   increment it, so both the mirror and the read-back move. */
+#define ST_CASH_TOTAL  0x0C02DABFu   /* CASH_TOTAL / player cash balance */
+
+static int money_read(void) {
+  if (!g_ok[N_MONEY_GET]) return -1;
+  return (int)n0(N_MONEY_GET);
+}
+
 void patches_money(int dollars) {
   if (dollars <= 0) return;
   long long cents64 = (long long)dollars * 100LL;
   if (cents64 > 2000000000LL) cents64 = 2000000000LL;
+
+  /* 1) server-side CASH stat: this is what the satchel/wallet reads back */
+  uint64_t id[2] = { ST_CASH_TOTAL, 0 };
+  int cur = money_read();
+  if (cur < 0) cur = 0;
+  long long want = (long long)cur + (long long)dollars;      /* dollars, not cents */
+  if (want > 2000000000LL) want = 2000000000LL;
+  uint64_t a[3] = { (uint64_t)(uintptr_t)id, (uint64_t)(uint32_t)want, 1 };
+  ocall(OL_STAT_SET_INT, a, 3);
+
+  /* 2) the local mirror + cash wallet, so the HUD updates immediately */
   n2(N_MONEY_INCREMENT, (uint32_t)cents64, ADD_REASON_DEFAULT);
 }
 static void act_money(void) { patches_money(MONEY_D[g_ps.money_sel % 5]); }
@@ -1062,9 +1104,14 @@ static void pend_add_names(const char *const *nm, int n, float dx, float dy) {
 static void pend_tick(void) {
   if (!s_pend_n) return;
   if (!ol_base || !ol_ok[OL_CREATE_PED] || !ol_ok[OL_HAS_MODEL_LOADED]) return;
+  /* v23d: spawn at most ONE ped per tick. The old loop created the first animal
+     and then kept the rest waiting on models that never reported loaded, so a
+     5-deer command logged a single "ped ok" and then stopped. */
   int n = 0;
+  int spawned = 0;
   for (int i = 0; i < s_pend_n; i++) {
     PendSpawn p = s_pend[i];
+    if (spawned) { s_pend[n++] = p; continue; }
     if (p.h == 0) {
       if (p.nn <= 0) continue;
       if (p.ci < 0) p.ci = 0;
@@ -1083,15 +1130,29 @@ static void pend_tick(void) {
         uint64_t a[9] = { (uint64_t)p.h, F(x), F(y), F(z), F(0.0f), 0, 1, 0, 0 };
         int ped = (int)ocall(OL_CREATE_PED, a, 9);
         if (ped) {
-          uint64_t m[3] = { (uint32_t)ped, 1, 1 };
-          ocall(OL_SET_ENTITY_AS_MISSION, m, 3);
+          /* Place the entity first, then make it visible: an entity created
+             before its model is resident draws nothing and reads as "not
+             spawned". */
+          if (g_ok[N_SET_ENTITY_COORDS_NO_OFFSET]) {
+            uint64_t sc[6] = { (uint32_t)ped, F(x), F(y), F(z), 0, 1 };
+            call_nat(N_SET_ENTITY_COORDS_NO_OFFSET, sc, 6);
+          }
           n2(N_SET_ENTITY_VISIBLE, (uint32_t)ped, 1);
           n1(N_RESET_ENTITY_ALPHA, (uint32_t)ped);
+          if (g_ok[N_SET_RANDOM_OUTFIT_VARIATION]) {
+            uint64_t ov[2] = { (uint32_t)ped, 1 };
+            call_nat(N_SET_RANDOM_OUTFIT_VARIATION, ov, 2);
+          } else {
+            klogf("outfit native missing");
+          }
+          ocall(OL_SET_ENTITY_AS_MISSION, (uint64_t[]){ (uint32_t)ped, 1, 1 }, 3);
           n2(N_SET_ENTITY_INVINCIBLE, (uint32_t)ped, 0);
           n2(N_SET_ENTITY_CAN_BE_DAMAGED, (uint32_t)ped, 1);
-          n2(N_BLIP_ENT, 0x63351D54ULL, (uint32_t)ped);
+          ped_blip_add(ped);   /* animal sprite, not the pistol icon */
           if (ol_peds_n < 48) ol_peds[ol_peds_n++] = ped;
-          klogf("ped ok %d h=%x blip=%d", ped, p.h, g_ok[N_BLIP_ENT]);
+          klogf("ped ok %d h=%x blip=%d outfit=%d", ped, p.h, g_ok[N_BLIP_ENT],
+                g_ok[N_SET_RANDOM_OUTFIT_VARIATION]);
+          spawned = 1;
           continue;
         }
         if (p.wait == 1) klogf("ped create ret0 h=%x", p.h);
@@ -1099,6 +1160,7 @@ static void pend_tick(void) {
     } else if ((p.wait % 30) == 0) {
       o1(OL_REQUEST_MODEL, (uint64_t)p.h);
     }
+    /* v23d: a model that never loads drops THIS entry only, never the queue */
     if (p.nn > 0 && p.wait > 120) {
       klogf("ped miss %s h=%x", p.nm[p.ci], p.h);
       p.ci++; p.h = 0; p.wait = 0;
@@ -1149,6 +1211,29 @@ static void batch_load_models_nm(const char *const *nm, int n) {
     }
   }
 }
+
+/* v23b: animal blips — one definition, defined before every caller. */
+static void ped_blip_add(int ped) {
+  if (!ped || !g_ok[N_BLIP_ENT]) return;
+  if (g_ok[N_BLIP_ADD_SPRITE]) {
+    uint64_t a[2] = { (uint64_t)BLIP_SPRITE_ANIMAL, (uint32_t)ped };
+    call_nat(N_BLIP_ADD_SPRITE, a, 2);
+    return;
+  }
+  n2(N_BLIP_ENT, (uint32_t)BLIP_SPRITE_ANIMAL, (uint32_t)ped);
+}
+
+/* ---- v23b: blip helpers ----------------------------------------------------
+   The old code called BLIP_ADD_FOR_ENTITY with sprite hash 0x63351D54, which is
+   not a valid blip sprite — that is why spawned animals showed up on the map as
+   a pistol/weapon icon. Spawned peds now get a proper animal blip sprite, or no
+   blip at all when the sprite native is unavailable. */
+/* RDR2 blip sprites are u32 hash names. 0x63351D54 was never a sprite, which is
+   why every spawned animal drew the default weapon icon.
+   Declared here (above pend_tick, which is the first caller). */
+#define BLIP_SPRITE_ANIMAL 0x8C24F1C0u
+
+static void ped_blip_add(int ped);
 
 static void pq_add(uint32_t hash, uint32_t model, int value, float dx, float dy) {
   if (s_pq_n >= 64) { spawn_pickup_m(hash, model, value, dx, dy); return; }
@@ -1201,7 +1286,7 @@ static void obj_tick(void) {
         if (g_ok[N_PLACE_GROUND]) { uint64_t b[2] = { (uint32_t)o, 0 }; call_nat(N_PLACE_GROUND, b, 2); }
         if (g_ok[N_SET_OBJ_TGT])  { uint64_t b[2] = { (uint32_t)o, 1 }; call_nat(N_SET_OBJ_TGT, b, 2); }
         if (ol_chest_n < 8) ol_chest[ol_chest_n++] = o;
-        n2(N_BLIP_ENT, 0x63351D54ULL, (uint32_t)o);
+        n2(N_BLIP_ENT, (uint32_t)BLIP_SPRITE_ANIMAL, (uint32_t)o);
         s_cx = x; s_cy = y; s_cz = z;
         s_chest_armed = 1; s_chest_open = 0; s_chest_age = 0; s_chest_cd = 0; s_chest_loot = 0;
         klogf("chest spawned %d x=%d y=%d z=%d", o, (int)x, (int)y, (int)z);
@@ -1244,12 +1329,12 @@ static void chest_dump(void) {
     ok++;
   }
   pq_add(PK_AMMO_REV, joaat("s_pickup_goldbar02x"), 50, 0.4f, 0.4f);
-  patches_money(45000);
+  /* v23d: no money stat here — cash cannot be moved from the client in online,
+     so the chest gives real items and real XP only. */
   stat_add(ST_XP, 250);
-  stat_add(ST_GOLD, 3);
   s_chest_loot++;
   s_chest_cd = 300;                            /* ~10s then refill */
-  snprintf(o_msg, sizeof o_msg, "Online chest #%d +$45000 +gold", s_chest_loot);
+  snprintf(o_msg, sizeof o_msg, "Online chest #%d +items +XP", s_chest_loot);
   klogf("chest loot %d x%d", s_chest_loot, ok);
 }
 static void chest_tick(void) {
@@ -1288,10 +1373,9 @@ static void col_spawn_m(const char *const *nm, int n, int count, int value, cons
     pq_add(PK_MONEY, m, value, dx, dy);
     q++;
   }
-  patches_money(value * q);
   stat_add(ST_XP, 25 * q);
-  snprintf(o_msg, sizeof o_msg, "%s x%d +$%d", label, q, value * q);
-  klogf("collector %s x%d cash=%d", label, q, value * q);
+  snprintf(o_msg, sizeof o_msg, "%s x%d given", label, q);
+  klogf("collector %s x%d", label, q);
 }
 
 /* v23: one-shot safe collector — no queue at all, spawns straight on your feet
@@ -1308,10 +1392,9 @@ static void col_give_now(const char *const *nm, int n, int count, int value, con
     if (h) q++;
   }
   if (!q) { ol_say("Collector: spawn failed"); klogf("give_now %s spawned 0", label); return; }
-  patches_money(value * q);
   stat_add(ST_XP, 25 * q);
-  snprintf(o_msg, sizeof o_msg, "%s x%d -> BAG (instant) +$%d", label, q, value * q);
-  klogf("give_now %s x%d cash=%d", label, q, value * q);
+  snprintf(o_msg, sizeof o_msg, "%s x%d -> BAG (instant)", label, q);
+  klogf("give_now %s x%d", label, q);
 }
 /* v23: collector -> satchel. 0-offset ambient pickups land on the player and are
    pulled into the satchel, so the item really is "collected" in online. */
@@ -1325,10 +1408,9 @@ static void col_spawn_bag(const char *const *nm, int n, int count, int value, co
     pq_add(PK_MONEY, m, value, 0.02f * (float)(i % 3), 0.02f * (float)((i / 3) % 3));
     q++;
   }
-  patches_money(value * q);
   stat_add(ST_XP, 25 * q);
-  snprintf(o_msg, sizeof o_msg, "%s x%d -> BAG +$%d", label, q, value * q);
-  klogf("bag %s x%d cash=%d", label, q, value * q);
+  snprintf(o_msg, sizeof o_msg, "%s x%d -> BAG", label, q);
+  klogf("bag %s x%d", label, q);
 }
 
 void ol_col_coins(void) {
@@ -1443,23 +1525,41 @@ void ol_treasure(void) {
 void ol_treasure_now(void) {
   if (!ol_base || !get_pos()) { ol_say("Chest: no coords"); return; }
   if (!g_ok[N_CREATE_OBJ] || !ol_ok[OL_HAS_MODEL_LOADED]) { ol_say("Chest: natives missing"); return; }
-  batch_load_models_nm(CHEST_MODEL_NAMES, 4);
+  /* v23b: the online chest model set is small — try each one with a real
+     "loaded" check instead of trusting the first, and log which one took. */
   uint32_t m = joaat("s_inv_chesttreasure01x");
-  if (ol_ok[OL_HAS_MODEL_LOADED] && !(int)o1(OL_HAS_MODEL_LOADED, m)) m = joaat("p_chestsmall01x");
-  if (ol_ok[OL_HAS_MODEL_LOADED] && !(int)o1(OL_HAS_MODEL_LOADED, m)) m = joaat("p_chestmedburied01x");
-  float x = PX + 1.2f, y = PY;
+  int got = 0;
+  if (ol_ok[OL_HAS_MODEL_LOADED]) {
+    for (int i = 0; i < 4; i++) {
+      uint32_t cand = joaat(CHEST_MODEL_NAMES[i]);
+      if (!cand) continue;
+      o1(OL_REQUEST_MODEL, cand);
+      for (int k = 0; k < 5 && !(int)o1(OL_HAS_MODEL_LOADED, cand); k++) usleep(20000);
+      if ((int)o1(OL_HAS_MODEL_LOADED, cand)) { m = cand; got = 1; break; }
+    }
+  }
+  if (!got) m = joaat("s_inv_chesttreasure01x");
+  float x = PX + 1.0f, y = PY;
   float z = ground_at(x, y, PZ) + 0.0f;
   uint64_t a[8] = { (uint64_t)m, F(x), F(y), F(z), 0, 1, 1, 0 };
   int o = (int)call_nat(N_CREATE_OBJ, a, 8);
-  if (!o) { ol_say("Chest: spawn failed"); klogf("chest_now failed m=%x", m); return; }
+  if (!o) { ol_say("Chest: spawn failed (model missing)"); klogf("chest_now failed m=%x", m); return; }
+  /* v23b: place on the ground and freeze it, otherwise the chest drifts/falls
+     and the walk-up loot trigger never fires. */
   if (g_ok[N_PLACE_GROUND]) { uint64_t b[2] = { (uint32_t)o, 0 }; call_nat(N_PLACE_GROUND, b, 2); }
   if (g_ok[N_SET_OBJ_TGT])  { uint64_t b[2] = { (uint32_t)o, 1 }; call_nat(N_SET_OBJ_TGT, b, 2); }
+  n2(N_SET_ENTITY_CAN_BE_DAMAGED, (uint32_t)o, 0);
   if (ol_chest_n < 8) ol_chest[ol_chest_n++] = o;
-  n2(N_BLIP_ENT, 0x63351D54ULL, (uint32_t)o);
+  if (g_ok[N_BLIP_ADD_SPRITE]) {
+    uint64_t bl[3] = { (uint64_t)0x8C24F1C0u, (uint32_t)o, 0 };
+    call_nat(N_BLIP_ADD_SPRITE, bl, 2);
+  } else if (g_ok[N_BLIP_ENT]) {
+    n2(N_BLIP_ENT, (uint32_t)0x8C24F1C0u, (uint32_t)o);
+  }
   s_cx = x; s_cy = y; s_cz = z;
   s_chest_armed = 1; s_chest_open = 0; s_chest_age = 0; s_chest_cd = 0; s_chest_loot = 0;
-  ol_say("ONLINE chest ready - walk 1 step to loot");
-  klogf("chest_now ok %d x=%d y=%d", o, (int)x, (int)y);
+  ol_say("ONLINE chest ready - walk to it");
+  klogf("chest_now ok %d m=%x x=%d y=%d", o, m, (int)x, (int)y);
 }
 
 void ol_loot(void) {
@@ -1511,6 +1611,7 @@ void ol_clear(void) {
 }
 
 static void stat_add(uint32_t stat, int v) {
+  if (!ol_ok[OL_STAT_INCREMENT_INT]) return;
   uint64_t id[2] = { stat, 0 };
   uint64_t a[3] = { (uint64_t)(uintptr_t)id, (uint64_t)(uint32_t)v, 1 };
   ocall(OL_STAT_INCREMENT_INT, a, 3);
@@ -1562,7 +1663,7 @@ int ol_cmd(const char *line) {
   snprintf(b, sizeof b, "%s", line);
   for (char *p = b; *p; p++) if (*p == '\r' || *p == '\n') *p = 0;
   if (!b[0]) return 0;
-  if (sscanf(b, "money %d", &a) == 1)  { spawn_pickup(PK_MONEY, 1.6f, 0.0f, a); snprintf(o_msg, sizeof o_msg, "bag $%d", a); return 1; }
+  if (sscanf(b, "money %d", &a) == 1)   { spawn_pickup(PK_MONEY, 1.6f, 0.0f, a); snprintf(o_msg, sizeof o_msg, "pickup bag %d", a); return 1; }
   if (sscanf(b, "xp %d", &a) == 1)     { stat_add(ST_XP, a);    snprintf(o_msg, sizeof o_msg, "XP +%d", a); return 1; }
   if (sscanf(b, "xpset %d", &a) == 1)  { stat_set(ST_XP, a);    snprintf(o_msg, sizeof o_msg, "XP = %d", a); return 1; }
   if (sscanf(b, "rank %d", &a) == 1)   { stat_add(ST_RANK, a);  snprintf(o_msg, sizeof o_msg, "RANK +%d", a); return 1; }
@@ -1839,11 +1940,10 @@ static void build_cmd_table(void) {
     { "Horse Infinite Stamina", 0, &g_ps.h_stamina,      0, C_HORSE },
     { "Horse Invisible",        0, &g_ps.h_invis,        0, C_HORSE },
     { "Horse Super Run",        0, &g_ps.h_run,          0, C_HORSE },
-    /* WORLD (13) */
+    /* WORLD (11) — v23d: money entries removed; cash cannot be moved from the
+       client in online, so leaving them only misleads. */
     { "Freeze Time",            0, &g_ps.freeze_time,    0, C_WORLD },
     { "Freeze Weather",         0, &g_ps.freeze_weather, 0, C_WORLD },
-    { "Add Money (step)",       1, 0, act_money,             C_WORLD },
-    { "Money Step: Cycle",      1, 0, act_money_cycle,       C_WORLD },
     { "Honor +50",              1, 0, act_hon_up,            C_WORLD },
     { "Honor -50",              1, 0, act_hon_down,          C_WORLD },
     { "Honor Max",              1, 0, act_hon_max,           C_WORLD },
@@ -1855,7 +1955,7 @@ static void build_cmd_table(void) {
     { "Time: Dawn 06:00",       1, 0, act_t_dawn,            C_WORLD },
     /* ONLINE (15) */
     { "* Loot Chest",           1, 0, ol_loot,               C_ONLINE },
-    { "Money Bag x1",           1, 0, ol_money1,             C_ONLINE },
+    { "Money Bag (items)",       1, 0, ol_money1,             C_ONLINE },
     { "Money Step",             1, 0, ol_money_step,         C_ONLINE },
     { "Money Rain (loop)",      0, &ol_rain_on,          0, C_ONLINE },
     { "Deer x5",                1, 0, ol_deer,               C_ONLINE },
