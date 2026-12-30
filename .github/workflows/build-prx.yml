@@ -19,26 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld llvm make git curl
+        run: sudo apt-get update && sudo apt-get install -y clang llvm lld make git curl
 
-      - name: cache tarball + sdk
-        uses: actions/cache@v4
-        with:
-          path: |
-            .tc
-            SDK
-          key: ps4-sdk-${{ runner.os }}-v7
-          restore-keys: |
-            ps4-sdk-${{ runner.os }}-
-
-      - name: build
-        id: build
+      - name: build (cowboy recipe)
         run: |
           set -o pipefail
           bash build.sh 2>&1 | tee build.log
@@ -49,11 +34,7 @@ jobs:
           {
             echo "### rdr2menu build — run ${{ github.run_number }}"
             echo '```'
-            grep -m 40 -E '==>|link OK|stub|DONE|error:|BUILD FAILED|Try' build.log 2>/dev/null || true
-            echo '```'
-            echo "### tail"
-            echo '```'
-            tail -n 35 build.log 2>/dev/null || true
+            grep -E '==>|PS4 stub libs|SceLibcInternal|NEEDED|DONE|BUILD FAILED|error' build.log 2>/dev/null || tail -n 30 build.log 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -75,16 +56,7 @@ jobs:
           name: rdr2menu
           path: bin/rdr2menu.prx
 
-      - name: delete old releases
-        if: success()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release list --limit 100 --json tagName -q '.[].tagName' > /tmp/t.txt || true
-          while read -r t; do [ -n "$t" ] && gh release delete "$t" --yes --cleanup-tag || true; done < /tmp/t.txt
-
-      - name: publish release
+      - name: publish release latest
         if: success()
         continue-on-error: true
         uses: softprops/action-gh-release@v2
