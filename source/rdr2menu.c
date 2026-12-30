@@ -1,6 +1,6 @@
-/* rdr2menu v11 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
-   v11: GET_PLAYER_PED uses PLAYER_ID handle (no 0xFF index), ctx tpl 0x20 only,
-        finer stages (stage4 menu / stage5 tick / stage5 ok)
+/* rdr2menu v12 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
+   v12: safe-boot gate — without /data/RDR2Menu/arm the plugin only hooks +
+        logs stage0..3 (read-only natives) and never runs menu/tick.
    log: /data/RDR2Menu/last.log · kill switch: /data/RDR2Menu/disable
    menu: R1+O or UP+DOWN · dpad nav · X run · O close */
 #include <stdio.h>
@@ -33,11 +33,12 @@
 #define F_LIST   DIR_CFG "/cmds.txt"
 #define F_LOG    DIR_CFG "/last.log"
 #define F_OFF    DIR_CFG "/disable"
+#define F_ARM    DIR_CFG "/arm"
 
 attr_public const char *g_pluginName    = "rdr2menu";
-attr_public const char *g_pluginDesc    = "RDR2 - cmds + online pickups + xp/rank/gold (v11)";
+attr_public const char *g_pluginDesc    = "RDR2 - cmds + online pickups + xp/rank/gold (v12)";
 attr_public const char *g_pluginAuth    = "Unrestricted";
-attr_public uint32_t    g_pluginVersion = 0x000B0000u;
+attr_public uint32_t    g_pluginVersion = 0x000C0000u;
 
 /* ---------- tiny formatter + raw logger (no libc stdio in the hook path) ---------- */
 static int s_n(char *d, int cap, int p, const char *s) {
@@ -379,7 +380,7 @@ uint64_t patches_get_player_ped(void) { return g_ok[N_GET_PLAYER_PED] ? g_addr[N
 unsigned patches_frame(void) { return (unsigned)n0(N_GET_FRAME_COUNT); }
 
 static int cur_player(void) { return (int)n0(N_PLAYER_ID); }
-/* v11: GET_PLAYER_PED takes a Player handle (PLAYER_ID), NOT an index like 0xFF */
+/* v11+: GET_PLAYER_PED takes a Player handle (PLAYER_ID), NOT an index like 0xFF */
 static int cur_ped(void) {
   int p = (int)n0(N_PLAYER_PED_ID);
   if (!p) {
@@ -390,7 +391,7 @@ static int cur_ped(void) {
 }
 static int ent_exists(int e) { return e && (int)n1(N_DOES_ENTITY_EXIST, (uint32_t)e); }
 
-/* v11: IS_CONTROL_PRESSED(int control, Hash action) — verified against RDR3 native DB */
+/* v11+: IS_CONTROL_PRESSED(int control, Hash action) */
 int  patches_ctrl_p(uint32_t c)    { return (int)n2(N_IS_CONTROL_PRESSED, 0, c); }
 int  patches_ctrl_just(uint32_t c) { return (int)n2(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, c); }
 void patches_block_ctrl(uint32_t c){ n3(N_DISABLE_CONTROL_ACTION, 0, c, 1); n2(N_SET_INPUT_EXCLUSIVE, 0, c); }
@@ -869,7 +870,7 @@ typedef struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p
 
 static int get_pos(void) {
   int ped = (int)o0(OL_PLAYER_PED_ID);
-  if (!ped) {                                   /* v11: valid Player handle, never 0xFF */
+  if (!ped) {                                   /* valid Player handle, never 0xFF */
     int pl = cur_player();
     if (pl) ped = (int)o1(OL_GET_PLAYER_PED, (uint32_t)pl);
   }
@@ -1223,7 +1224,7 @@ static void notify(const char *fmt, ...) {
 
 static uint32_t read_buttons(void) {
   uint32_t b = 0;
-  if (!g_ok[N_IS_CONTROL_PRESSED]) return 0;     /* v11: never call an unresolved native */
+  if (!g_ok[N_IS_CONTROL_PRESSED]) return 0;     /* never call an unresolved native */
   if (patches_ctrl_p(0x17BEC168u)) b |= B_R1;
   if (patches_ctrl_p(0x156F7119u)) b |= B_CIRCLE;
   if (patches_ctrl_p(0x6319DB71u)) b |= B_UP;
@@ -1308,10 +1309,11 @@ static void dump_cmds(void) {
   mkdir(DIR_CFG, 0777);
   FILE *f = fopen(F_LIST, "w");
   if (!f) return;
-  fprintf(f, "# rdr2menu v11 - %d cmds\n", g_cmd_n);
+  fprintf(f, "# rdr2menu v12 - %d cmds\n", g_cmd_n);
   fprintf(f, "# natives ok=%d/%d rejected=%d online=%d/%d layout=%d argc@%u args@%u\n",
           g_resolved, N_COUNT, g_rejected, ol_found(), OL_COUNT, g_layout, g_off_argc, g_off_args);
   fprintf(f, "# controls: R1+O (or UP+DOWN) open | dpad nav | X run/toggle | O close\n");
+  fprintf(f, "# safety: without %s the plugin only logs stage0..3 (no menu, no tick)\n", F_ARM);
   fprintf(f, "# unresolved/rejected native ids:");
   for (int i = 0; i < N_COUNT; i++) if (!g_ok[i]) fprintf(f, " %d", i);
   fprintf(f, "\n");
@@ -1323,7 +1325,7 @@ static void dump_cmds(void) {
 /* ---------- hook ---------- */
 static Detour g_detour;
 static int g_hooked = 0, g_inited = 0, g_hook_kind = -1, g_hook_live = 0, g_stage = 0;
-static int g_busy = 0;
+static int g_busy = 0, g_armed = 0;
 static unsigned hk_calls = 0, hk_ticks = 0;
 typedef void (*np_t)(void *);
 
@@ -1345,10 +1347,23 @@ REALIGN static void hk_native(void *ctx) {
     hk_ticks++;
     if (hk_ticks < 3) break;
 
+    /* steps 0..3 = read-only baseline (runs every boot, safe) */
     if (g_stage == 0) { klogf("stage0 calls=%u kind=%d", hk_calls, g_hook_kind); g_stage = 1; break; }
     if (g_stage == 1) { int pl = cur_player(); klogf("stage1 player=%d", pl); g_stage = 2; break; }
     if (g_stage == 2) { int ped = cur_ped(); klogf("stage2 ped=%d ex=%d", ped, ent_exists(ped)); g_stage = 3; break; }
     if (g_stage == 3) { uint32_t b = read_buttons(); klogf("stage3 btn=%x", b); g_stage = 4; break; }
+
+    /* v12 gate: nothing that writes to the game runs until /data/RDR2Menu/arm exists */
+    if (!g_armed) {
+      if ((hk_ticks % 60) == 0) {
+        int fd = open(F_ARM, O_RDONLY);
+        if (fd >= 0) { close(fd); g_armed = 1; klogf("ARMED tick=%u", hk_ticks); }
+      }
+      if ((hk_ticks % 120) == 60)
+        klogf("hook stable tick=%u - create %s to enable menu", hk_ticks, F_ARM);
+      break;
+    }
+
     if (g_stage == 4) { uint32_t b = read_buttons(); klogf("stage4 menu btn=%x", b); menu_frame(b); g_stage = 5; break; }
     if (g_stage == 5) { klogf("stage5 tick"); patches_tick(); klogf("stage5 ok"); g_stage = 6; break; }
 
@@ -1390,7 +1405,7 @@ static int init_all(void) {
     if (d >= 0) { close(d); klogf("disabled by %s - no hook installed", F_OFF); return 0; } }
 
   build_cmd_table();
-  klogf("init v11 base=%llx eu=%d ver=%s tid=%s",
+  klogf("init v12 base=%llx eu=%d ver=%s tid=%s",
         (unsigned long long)pi.base_address, is_eu, pi.version, pi.titleid);
   patches_init(pi.base_address, is_eu);
   dump_cmds();
@@ -1399,7 +1414,7 @@ static int init_all(void) {
   int cand[4] = { N_GET_FRAME_COUNT, N_WAIT, N_PLAYER_PED_ID, N_GET_PLAYER_PED };
   int ok = 0;
   for (int i = 0; i < 4 && !ok; i++) ok = hk_try_install(cand[i]);
-  if (ok) notify("hook OK - R1+O = menu");
+  if (ok) notify("hook OK - see last.log");
   else    notify("rdr2menu: hook FAILED - see last.log");
   return ok ? 0 : -1;
 }
