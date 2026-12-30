@@ -47,6 +47,7 @@
 #define F_OFF    DIR_CFG "/disable"
 #define F_ARM    DIR_CFG "/arm"
 #define F_SAFE   DIR_CFG "/safe"
+#define F_SPOTS  DIR_CFG "/spots.txt"   /* v24: spots the player saved themselves */
 
 /* "كاتلينا" — shaped Arabic, visual order for the LTR renderer */
 #define TITLE_AR "\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBB\xB4\xEF\xBB\xA0\xEF\xBA\x97\xEF\xBA\x8E\xEF\xBB\x9B"
@@ -313,7 +314,10 @@ static const Nat g_tab[N_COUNT] = {
   [N_SET_MODEL_AS_NO_LONGER_NEEDED]    = { 0x4AD019591E94C064ULL, 0 },
   [N_PED_SET_MOVE_ANIM_FEATURE]        = { 0x92A1D2CD80A2E7C1ULL, 0 },  /* PED::SET_PED_MOVE_ANIM_FEATURE */
   [N_BLIP_ADD_SPRITE]                  = { 0x554D9D53F696D002ULL, 0 },
-  [N_SET_BLIP_SPRITE]                  = { 0xC6F43D0EAB7D7FEBULL, 0 },
+  /* v24 verified against the RDR3 native db: SET_BLIP_SPRITE is 0x74F74D3207ED525C.
+     BLIP_ADD_FOR_ENTITY (0x23F74C2FDA6E7C61) takes a blip STYLE and returns the
+     handle; the ICON is set afterwards with SET_BLIP_SPRITE. */
+  [N_SET_BLIP_SPRITE]                  = { 0x74F74D3207ED525CULL, 0 },
   [N_SET_BLIP_SCALE]                   = { 0xD38744167B2FA257ULL, 0 },
   [N_SET_BLIP_NAME_FROM_TEXT]          = { 0x9FCB3CBFB3A55A45ULL, 0 },
   [N_REMOVE_BLIP]                      = { 0x86A652570E5F25DDULL, 0 },
@@ -1212,28 +1216,28 @@ static void batch_load_models_nm(const char *const *nm, int n) {
   }
 }
 
-/* v23b: animal blips — one definition, defined before every caller. */
-static void ped_blip_add(int ped) {
-  if (!ped || !g_ok[N_BLIP_ENT]) return;
-  if (g_ok[N_BLIP_ADD_SPRITE]) {
-    uint64_t a[2] = { (uint64_t)BLIP_SPRITE_ANIMAL, (uint32_t)ped };
-    call_nat(N_BLIP_ADD_SPRITE, a, 2);
-    return;
-  }
-  n2(N_BLIP_ENT, (uint32_t)BLIP_SPRITE_ANIMAL, (uint32_t)ped);
-}
-
-/* ---- v23b: blip helpers ----------------------------------------------------
-   The old code called BLIP_ADD_FOR_ENTITY with sprite hash 0x63351D54, which is
-   not a valid blip sprite — that is why spawned animals showed up on the map as
-   a pistol/weapon icon. Spawned peds now get a proper animal blip sprite, or no
-   blip at all when the sprite native is unavailable. */
-/* RDR2 blip sprites are u32 hash names. 0x63351D54 was never a sprite, which is
-   why every spawned animal drew the default weapon icon.
-   Declared here (above pend_tick, which is the first caller). */
-#define BLIP_SPRITE_ANIMAL 0x8C24F1C0u
+/* v24: blip_animal = joaat("blip_animal") = 0x9DE00913 (verified from the RDR3
+   blip sprite list). The old 0x8C24F1C0 was not a sprite, which is exactly why
+   spawned animals drew the default weapon icon on the map.
+   BLIP_ADD_FOR_ENTITY takes a blip STYLE and returns a handle; the ICON is set
+   afterwards with SET_BLIP_SPRITE. Defined here, above every caller. */
+#define BLIP_SPRITE_ANIMAL 0x9DE00913u
+#define BLIP_STYLE_ANIMAL  0x0E5E0E2Eu
 
 static void ped_blip_add(int ped);
+
+/* v24: create the blip from a STYLE, then set the ICON on the returned handle.
+   The old code passed a sprite where a style belongs, which is why animals drew
+   the default weapon icon. */
+static void ped_blip_add(int ped) {
+  if (!ped || !g_ok[N_BLIP_ENT]) return;
+  unsigned blip = (unsigned)call_nat(N_BLIP_ENT,
+      (uint64_t[]){ (uint64_t)BLIP_STYLE_ANIMAL, (uint32_t)ped }, 2);
+  if (blip && g_ok[N_SET_BLIP_SPRITE]) {
+    uint64_t a[3] = { (uint64_t)blip, (uint64_t)BLIP_SPRITE_ANIMAL, 1 };
+    call_nat(N_SET_BLIP_SPRITE, a, 3);
+  }
+}
 
 static void pq_add(uint32_t hash, uint32_t model, int value, float dx, float dy) {
   if (s_pq_n >= 64) { spawn_pickup_m(hash, model, value, dx, dy); return; }
@@ -1561,6 +1565,95 @@ void ol_treasure_now(void) {
   ol_say("ONLINE chest ready - walk to it");
   klogf("chest_now ok %d m=%x x=%d y=%d", o, m, (int)x, (int)y);
 }
+
+/* ================= v24: TELEPORT (spots the player saves) =================
+   No hard-coded coordinates anywhere: the positions come from the player's own
+   game via get_pos(), then are written to /data/RDR2Menu/spots.txt and read back.
+   Nothing here guesses a location. */
+typedef struct { char name[20]; float x, y, z; } Spot;
+#define SPOT_MAX 12
+static Spot s_spot[SPOT_MAX];
+static int  s_spot_n = 0;
+static int  s_spot_loaded = 0;
+
+static void spots_read(void) {
+  if (s_spot_loaded) return;
+  s_spot_loaded = 1;
+  s_spot_n = 0;
+  int fd = open(F_SPOTS, O_RDONLY);
+  if (fd < 0) return;
+  static char buf[2048];
+  ssize_t r = read(fd, buf, sizeof buf - 1);
+  close(fd);
+  if (r <= 0) return;
+  buf[r] = 0;
+  char *p = buf;
+  while (*p && s_spot_n < SPOT_MAX) {
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (!*p) break;
+    Spot *s = &s_spot[s_spot_n];
+    int i = 0;
+    while (*p && *p != ' ' && i < 19) { s->name[i] = *p; i++; p++; }
+    s->name[i] = 0;
+    float x = 0, y = 0, z = 0;
+    if (*p == ' ' && sscanf(p, "%f %f %f", &x, &y, &z) == 3) {
+      s->x = x; s->y = y; s->z = z;
+      s_spot_n++;
+    }
+    while (*p && *p != '\n') p++;
+  }
+  klogf("spots read = %d", s_spot_n);
+}
+
+static void spots_write(void) {
+  int fd = open(F_SPOTS, O_WRONLY | O_CREAT | O_TRUNC, 0777);
+  if (fd < 0) { klogf("spots write failed"); return; }
+  static char line[96];
+  for (int i = 0; i < s_spot_n; i++) {
+    int n = snprintf(line, sizeof line, "%s %.2f %.2f %.2f\n",
+                     s_spot[i].name, s_spot[i].x, s_spot[i].y, s_spot[i].z);
+    if (n > 0) { ssize_t w = write(fd, line, (size_t)n); (void)w; }
+  }
+  close(fd);
+}
+
+static void act_spot_save(void) {
+  if (!get_pos()) { ol_say("spot: no coords"); return; }
+  spots_read();
+  if (s_spot_n >= SPOT_MAX) { ol_say("spot: list full (12)"); return; }
+  Spot *s = &s_spot[s_spot_n];
+  snprintf(s->name, sizeof s->name, "spot%d", s_spot_n + 1);
+  s->x = PX; s->y = PY; s->z = PZ;
+  s_spot_n++;
+  spots_write();
+  snprintf(o_msg, sizeof o_msg, "saved %s", s->name);
+  klogf("spot saved %s x=%d y=%d z=%d", s->name, (int)PX, (int)PY, (int)PZ);
+}
+
+static void act_spot_wipe(void) {
+  spots_read();
+  s_spot_n = 0;
+  spots_write();
+  ol_say("all spots cleared");
+}
+
+static void spot_go(int idx) {
+  spots_read();
+  if (idx < 0 || idx >= s_spot_n) { ol_say("spot: nothing saved"); return; }
+  int ped = cur_ped();
+  if (!ped) { ol_say("spot: no ped"); return; }
+  Spot *s = &s_spot[idx];
+  uint64_t a[8] = { (uint32_t)ped, F(s->x), F(s->y), F(s->z + 1.0f), 0, 0, 0, 0 };
+  call_nat(N_SET_ENTITY_COORDS, a, 8);
+  snprintf(o_msg, sizeof o_msg, "-> %s", s->name);
+  klogf("spot go %s x=%d y=%d", s->name, (int)s->x, (int)s->y);
+}
+static void act_spot1(void) { spot_go(0); }
+static void act_spot2(void) { spot_go(1); }
+static void act_spot3(void) { spot_go(2); }
+static void act_spot4(void) { spot_go(3); }
+static void act_spot5(void) { spot_go(4); }
+static void act_spot6(void) { spot_go(5); }
 
 void ol_loot(void) {
   if (!ol_base || !get_pos()) { ol_say("Loot: no coords"); return; }
@@ -1953,6 +2046,15 @@ static void build_cmd_table(void) {
     { "Time: Night 22:00",      1, 0, act_t_night,           C_WORLD },
     { "Time: Noon 12:00",       1, 0, act_t_noon,            C_WORLD },
     { "Time: Dawn 06:00",       1, 0, act_t_dawn,            C_WORLD },
+    /* TELEPORT (9) — v24: positions come from the player's own saved spots */
+    { "Save Spot Here",          1, 0, act_spot_save,         C_WORLD },
+    { "Go to Spot 1",            1, 0, act_spot1,             C_WORLD },
+    { "Go to Spot 2",            1, 0, act_spot2,             C_WORLD },
+    { "Go to Spot 3",            1, 0, act_spot3,             C_WORLD },
+    { "Go to Spot 4",            1, 0, act_spot4,             C_WORLD },
+    { "Go to Spot 5",            1, 0, act_spot5,             C_WORLD },
+    { "Go to Spot 6",            1, 0, act_spot6,             C_WORLD },
+    { "Clear All Spots",         1, 0, act_spot_wipe,         C_WORLD },
     /* ONLINE (15) */
     { "* Loot Chest",           1, 0, ol_loot,               C_ONLINE },
     { "Money Bag (items)",       1, 0, ol_money1,             C_ONLINE },
