@@ -27,14 +27,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld llvm make git curl
 
-      - name: cache toolchain + sdk
+      - name: cache tarball + sdk
         uses: actions/cache@v4
         with:
           path: |
             .tc
-            OpenOrbis
             SDK
-          key: ps4-sdk-${{ runner.os }}-v2
+          key: ps4-sdk-${{ runner.os }}-v3
 
       - name: build
         id: build
@@ -51,7 +50,7 @@ jobs:
           {
             echo "### rdr2menu build — run ${{ github.run_number }}"
             echo '```'
-            grep -m 20 -E 'error:|BUILD FAILED|missing' build.log 2>/dev/null || tail -n 40 build.log 2>/dev/null || echo "no build.log"
+            grep -m 20 -E 'error:|BUILD FAILED|missing|link ok' build.log 2>/dev/null || tail -n 40 build.log 2>/dev/null || echo "no build.log"
             echo '```'
             echo "### tail"
             echo '```'
