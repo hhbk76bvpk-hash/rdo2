@@ -1,7 +1,9 @@
-/* rdr2menu v22 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
+/* rdr2menu v23 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
    CATALINA black submenu menu
-   v22: collector -> satchel (0-offset spawns = auto-collected), bag commands,
-        larger command table (160) and pickup queue (64).
+   v23: Teleport to Waypoint (0x29B30D07C3F7873B), Off Radar
+        (SET_PLAYER_VISIBLE_LOCALLY 0xFAA10F1FAFB11AF2), Spawn Horse,
+        O-button grace after opening.
+   v22: collector -> satchel (0-offset spawns), bag commands, g_cmd[160], s_pq[64].
    v21: RIP disp fix, STAT_INCREMENT hash fix, CREATE_OBJECT script-host=1.
    v20: radar blip for peds, damageable peds, online chest that re-loots. */
 #include <stdio.h>
@@ -41,9 +43,9 @@
 #define TITLE_AR "\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBB\xB4\xEF\xBB\xA0\xEF\xBA\x97\xEF\xBA\x8E\xEF\xBB\x9B"
 
 attr_public const char *g_pluginName    = "rdr2menu";
-attr_public const char *g_pluginDesc    = "CATALINA menu - v22 (collector->satchel)";
+attr_public const char *g_pluginDesc    = "CATALINA menu - v23 (waypoint tp + off radar)";
 attr_public const char *g_pluginAuth    = "Unrestricted";
-attr_public uint32_t    g_pluginVersion = 0x00160000u;
+attr_public uint32_t    g_pluginVersion = 0x00170000u;
 
 /* ---------- tiny formatter + raw logger ---------- */
 static int s_n(char *d, int cap, int p, const char *s) {
@@ -135,7 +137,7 @@ static Cat CATS[NCAT];
 
 /* ---------- state ---------- */
 typedef struct {
-  int god, never_wanted, super_run, super_swim, super_jump, invisible, slow_mo;
+  int god, never_wanted, super_run, super_swim, super_jump, invisible, slow_mo, off_radar;
   int inf_stamina, inf_deadeye, ignore, no_satchel;
   int inf_ammo, one_hit, tp_gun, rapid_fire, accuracy, explosive;
   int h_god, h_stamina, h_invis, h_run;
@@ -145,7 +147,7 @@ typedef struct {
 
 typedef struct { const char *name; unsigned char kind; int *flag; void (*run)(void); unsigned char cat; } PatchCmd;
 PatchState g_ps = { .weather = 0, .hour = 22, .minute = 0, .money_sel = 2 };
-PatchCmd   g_cmd[160];                 /* v22: 127 cmds now */
+PatchCmd   g_cmd[160];
 int        g_cmd_n = 0;
 
 /* ---------- native call machinery ---------- */
@@ -184,6 +186,7 @@ enum {
   N_GROUND_Z, N_CREATE_OBJ, N_PLACE_GROUND, N_SET_OBJ_TGT,
   N_IS_DIS_CTRL_PRESSED,
   N_BLIP_ENT,
+  N_IS_WAYPOINT, N_GET_WAYPOINT_COORDS, N_PLAYER_VISIBLE_LOC,
   N_COUNT
 };
 
@@ -285,6 +288,9 @@ static const Nat g_tab[N_COUNT] = {
   [N_SET_OBJ_TGT]                      = { 0x8A7391690F5AFD81ULL, 0 },
   [N_IS_DIS_CTRL_PRESSED]              = { 0xE2587F8CBBD87B1DULL, 0 },
   [N_BLIP_ENT]                         = { 0x23F74C2FDA6E7C61ULL, 0 },  /* BLIP_ADD_FOR_ENTITY */
+  [N_IS_WAYPOINT]                      = { 0x202B1BBFC6AB5EE4ULL, 0 },  /* IS_WAYPOINT_ACTIVE */
+  [N_GET_WAYPOINT_COORDS]              = { 0x29B30D07C3F7873BULL, 0 },  /* _GET_WAYPOINT_COORDS -> Vector3 */
+  [N_PLAYER_VISIBLE_LOC]               = { 0xFAA10F1FAFB11AF2ULL, 0 },  /* SET_PLAYER_VISIBLE_LOCALLY(player,toggle) */
 };
 
 static uint64_t g_addr[N_COUNT];
@@ -390,7 +396,7 @@ void patches_init(uint64_t base, int is_eu) {
           for (uint32_t j = i + 10; j + 7 <= i + 34 && j + 7 < len; j++) {
             if (!((s_scan[j] == 0x48 || s_scan[j] == 0x4C) && s_scan[j + 1] == 0x8D &&
                   (s_scan[j + 2] & 0xC7) == 0x05)) continue;
-            int32_t d; memcpy(&d, s_scan + j + 3, 4);   /* disp32 after 48 8D 05 */
+            int32_t d; memcpy(&d, s_scan + j + 3, 4);
             uint64_t tgt = g_base + off + j + 7 + (int64_t)d;
             if (tgt >= g_base && tgt < g_base + total + 0x1000000ULL) { g_addr[k] = tgt; break; }
           }
@@ -415,8 +421,9 @@ void patches_init(uint64_t base, int is_eu) {
   klogf("ui natives: bgtext=%d scale=%d color=%d rect=%d varstr=%d model=%d anim=%d",
         g_ok[N_BG_TEXT], g_ok[N_BG_SCALE], g_ok[N_BG_COLOR], g_ok[N_DRAW_RECT], g_ok[N_VAR_STR],
         g_ok[N_SET_PLAYER_MODEL], g_ok[N_TASK_PLAY_ANIM]);
-  klogf("world natives: groundz=%d createobj=%d place=%d tgt=%d blip=%d",
-        g_ok[N_GROUND_Z], g_ok[N_CREATE_OBJ], g_ok[N_PLACE_GROUND], g_ok[N_SET_OBJ_TGT], g_ok[N_BLIP_ENT]);
+  klogf("world natives: groundz=%d createobj=%d place=%d tgt=%d blip=%d wp=%d radar=%d",
+        g_ok[N_GROUND_Z], g_ok[N_CREATE_OBJ], g_ok[N_PLACE_GROUND], g_ok[N_SET_OBJ_TGT],
+        g_ok[N_BLIP_ENT], g_ok[N_GET_WAYPOINT_COORDS], g_ok[N_PLAYER_VISIBLE_LOC]);
 }
 int patches_found(void) { return g_resolved; }
 int patches_total(void) { return N_COUNT; }
@@ -655,7 +662,7 @@ static void prot_apply(Prot *st, int ped, int god, int stam) {
 
 static int st_active(const PatchState *s) {
   return s->god || s->never_wanted || s->super_run || s->super_swim || s->super_jump ||
-         s->invisible || s->slow_mo || s->inf_stamina || s->inf_deadeye || s->ignore ||
+         s->invisible || s->off_radar || s->slow_mo || s->inf_stamina || s->inf_deadeye || s->ignore ||
          s->no_satchel || s->inf_ammo || s->one_hit || s->tp_gun || s->rapid_fire ||
          s->accuracy || s->explosive || s->h_god || s->h_stamina || s->h_invis ||
          s->h_run || s->freeze_time || s->freeze_weather;
@@ -708,6 +715,10 @@ void patches_tick(void) {
 
   if (g_ps.invisible && ped) n2(N_SET_ENTITY_VISIBLE, (uint32_t)ped, 0);
   else if (prev.invisible && ped) n2(N_SET_ENTITY_VISIBLE, (uint32_t)ped, 1);
+
+  /* v23: off radar = hide yourself locally */
+  if (g_ps.off_radar) n2(N_PLAYER_VISIBLE_LOC, (uint32_t)player, 0);
+  else if (prev.off_radar) n2(N_PLAYER_VISIBLE_LOC, (uint32_t)player, 1);
 
   if (g_ps.slow_mo) n1(N_SET_TIME_SCALE, F(0.3f));
   else if (prev.slow_mo) n1(N_SET_TIME_SCALE, F(1.0f));
@@ -892,7 +903,7 @@ static char     o_msg[96];
 static char     p_msg[96];
 
 typedef struct { uint32_t hash, model; int value; float dx, dy; int age, req; } PendPick;
-static PendPick s_pq[64];                       /* v22: room for a full bag set */
+static PendPick s_pq[64];
 static int      s_pq_n = 0;
 typedef struct { uint32_t m1, m2; float dx, dy, dz; int age, ci; } PendObj;
 static PendObj  s_objq[4];
@@ -1013,6 +1024,42 @@ static float ground_at(float x, float y, float z) {
   return z;
 }
 
+/* v23: waypoint coords — Vector3 native (z is always 0), packed or padded layout */
+static int get_waypoint(float *ox, float *oy) {
+  if (!g_ok[N_GET_WAYPOINT_COORDS]) return 0;
+  if (g_ok[N_IS_WAYPOINT] && !(int)n0(N_IS_WAYPOINT)) return 0;
+  static struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p2; } v;
+  float *fp = (float *)&v;
+  for (int i = 0; i < 6; i++) fp[i] = -77777.0f;
+  int d = s_dep & 3;
+  uint8_t *ctx = (uint8_t *)s_ctxb[d];
+  if (g_tpl_ok) memcpy(ctx, g_ctx_tpl, 0x40); else memset(ctx, 0, 0x40);
+  *(uint64_t *)(ctx + 0)              = (uint64_t)(uintptr_t)&v;
+  *(uint32_t *)(ctx + g_off_argc)     = 0;
+  *(uint32_t *)(ctx + g_off_argc + 4) = 0;
+  *(uint64_t *)(ctx + g_off_args)     = 0;
+  s_dep++;
+  ((native_fn)(uintptr_t)g_addr[N_GET_WAYPOINT_COORDS])((NativeCtx *)(void *)ctx);
+  s_dep--;
+  if (fp[0] == -77777.0f && fp[1] == -77777.0f && fp[2] == -77777.0f) return 0;
+  float x = fp[0], y = fp[1];
+  if (y == 0.f && fp[2] != -77777.0f && fp[2] != 0.f) y = fp[2];   /* padded layout fallback */
+  if (!(x > -20000.f && x < 20000.f && y > -20000.f && y < 20000.f)) return 0;
+  if (x == 0.f && y == 0.f) return 0;
+  *ox = x; *oy = y;
+  return 1;
+}
+static void act_tp_waypoint(void) {
+  int p = cur_ped();
+  float x = 0, y = 0;
+  if (!p) { ol_say("TP: no ped"); return; }
+  if (!get_waypoint(&x, &y)) { ol_say("TP: no waypoint"); return; }
+  float z = ground_at(x, y, PZ) + 1.0f;
+  call_nat(N_SET_ENTITY_COORDS, (uint64_t[]){ (uint32_t)p, F(x), F(y), F(z), 1, 0, 0, 1 }, 8);
+  snprintf(o_msg, sizeof o_msg, "TP x=%d y=%d", (int)x, (int)y);
+  klogf("tp waypoint x=%d y=%d z=%d", (int)x, (int)y, (int)z);
+}
+
 /* ---------- spawn queue (peds, up to 5 name candidates each) ---------- */
 typedef struct { char nm[5][32]; int nn; uint32_t h; float dx, dy; int age, ci, wait; } PendSpawn;
 static PendSpawn s_pend[16];
@@ -1086,6 +1133,12 @@ static void pend_tick(void) {
   s_pend_n = n;
 }
 
+static void act_spawn_horse(void) {
+  static const char *const N[] = { "a_c_horse_morgan_liverchestnut_pc", "a_c_horse_andalusian_perlino", "a_c_horse_01" };
+  pend_add_names(N, (int)(sizeof N / sizeof N[0]), 2.5f, 1.5f);
+  ol_say("Horse queued");
+}
+
 static int spawn_pickup_m(uint32_t hash, uint32_t model, int amount, float dx, float dy) {
   if (!hash || !get_pos()) return 0;
   float x = PX + dx, y = PY + dy;
@@ -1146,7 +1199,7 @@ static void obj_tick(void) {
     if ((int)o1(OL_HAS_MODEL_LOADED, (uint64_t)m) && get_pos()) {
       float x = PX + p.dx, y = PY + p.dy;
       float z = ground_at(x, y, PZ) + p.dz;
-      uint64_t a[8] = { (uint64_t)m, F(x), F(y), F(z), 0, 1, 1, 0 };   /* scriptHost=1 */
+      uint64_t a[8] = { (uint64_t)m, F(x), F(y), F(z), 0, 1, 1, 0 };
       int o = (int)call_nat(N_CREATE_OBJ, a, 8);
       if (o) {
         if (g_ok[N_PLACE_GROUND]) { uint64_t b[2] = { (uint32_t)o, 0 }; call_nat(N_PLACE_GROUND, b, 2); }
@@ -1189,7 +1242,7 @@ static void chest_dump(void) {
   stat_add(ST_XP, 250);
   stat_add(ST_GOLD, 3);
   s_chest_loot++;
-  s_chest_cd = 300;                            /* ~10s then refill */
+  s_chest_cd = 300;
   snprintf(o_msg, sizeof o_msg, "Online chest #%d +$45000 +gold", s_chest_loot);
   klogf("chest loot %d x%d", s_chest_loot, ok);
 }
@@ -1439,6 +1492,10 @@ int ol_cmd(const char *line) {
   if (!strcmp(b, "bagjewel"))  { ol_bag_jewel(); return 1; }
   if (!strcmp(b, "bagcards"))  { ol_bag_cards(); return 1; }
   if (!strcmp(b, "bageggs"))   { ol_bag_eggs();  return 1; }
+  if (!strcmp(b, "tp"))        { act_tp_waypoint(); return 1; }
+  if (!strcmp(b, "horse"))     { act_spawn_horse(); return 1; }
+  if (!strcmp(b, "offradar"))  { g_ps.off_radar = !g_ps.off_radar;
+                                 snprintf(o_msg, sizeof o_msg, "offradar %d", g_ps.off_radar); return 1; }
   if (!strncmp(b, "ped ", 4)) {
     const char *one[1] = { b + 4 };
     pend_add_names(one, 1, 4.5f, 0.0f);
@@ -1645,16 +1702,17 @@ ANM(an_smoke, "amb@world_human_smoking@male@base", "base")
 ANM(an_sit,   "amb@world_human_sit_chair@male@base", "base")
 ANM(an_sleep, "amb@world_human_sleep@male@base", "base")
 
-/* ---------- command table ---------- */
+/* ---------- command table (130 cmds) ---------- */
 static void build_cmd_table(void) {
   static const PatchCmd t[] = {
-    /* PLAYER (15) */
+    /* PLAYER (17) */
     { "God Mode",               0, &g_ps.god,            0, C_PLAYER },
     { "Never Wanted",           0, &g_ps.never_wanted,   0, C_PLAYER },
     { "Super Run",              0, &g_ps.super_run,      0, C_PLAYER },
     { "Super Swim",             0, &g_ps.super_swim,     0, C_PLAYER },
     { "Super Jump",             0, &g_ps.super_jump,     0, C_PLAYER },
     { "Invisibility",           0, &g_ps.invisible,      0, C_PLAYER },
+    { "Off Radar",              0, &g_ps.off_radar,      0, C_PLAYER },
     { "Slow Motion",            0, &g_ps.slow_mo,        0, C_PLAYER },
     { "Unlimited Stamina",      0, &g_ps.inf_stamina,    0, C_PLAYER },
     { "Unlimited Dead Eye",     0, &g_ps.inf_deadeye,    0, C_PLAYER },
@@ -1664,6 +1722,7 @@ static void build_cmd_table(void) {
     { "Clean Player",           1, 0, act_clean,             C_PLAYER },
     { "Self Kill",              1, 0, act_kill_self,         C_PLAYER },
     { "Horse Bonding Max",      1, 0, act_bond,              C_PLAYER },
+    { "Teleport to Waypoint",   1, 0, act_tp_waypoint,       C_PLAYER },
     /* WEAPONS (14) */
     { "Infinite Ammo",          0, &g_ps.inf_ammo,       0, C_WEAPONS },
     { "One Hit Kill",           0, &g_ps.one_hit,        0, C_WEAPONS },
@@ -1698,7 +1757,7 @@ static void build_cmd_table(void) {
     { "Time: Night 22:00",      1, 0, act_t_night,           C_WORLD },
     { "Time: Noon 12:00",       1, 0, act_t_noon,            C_WORLD },
     { "Time: Dawn 06:00",       1, 0, act_t_dawn,            C_WORLD },
-    /* ONLINE (15) */
+    /* ONLINE (16) */
     { "* Loot Chest",           1, 0, ol_loot,               C_ONLINE },
     { "Money Bag x1",           1, 0, ol_money1,             C_ONLINE },
     { "Money Step",             1, 0, ol_money_step,         C_ONLINE },
@@ -1707,6 +1766,7 @@ static void build_cmd_table(void) {
     { "Bear",                   1, 0, ol_bear,               C_ONLINE },
     { "Cougar",                 1, 0, ol_cougar,             C_ONLINE },
     { "Elk + Moose",            1, 0, ol_elk,                C_ONLINE },
+    { "Spawn Horse",            1, 0, act_spawn_horse,       C_ONLINE },
     { "Kill Spawned",           1, 0, ol_kill_all,           C_ONLINE },
     { "Clear Spawned",          1, 0, ol_clear,              C_ONLINE },
     { "XP Loop (deer)",         0, &ol_xploop_on,        0, C_ONLINE },
@@ -1971,8 +2031,8 @@ static void menu_frame(uint32_t b) {
   if (combo && !s_combo) {
     s_combo = 1;
     s_open = !s_open;
-    if (s_open) { s_level = 0; s_scroll = 0; s_hold = 0; s_cool = 0; toast("CATALINA"); }
-    else { s_level = 0; s_scroll = 0; toast("CLOSED"); }
+    if (s_open) { s_level = 0; s_scroll = 0; s_hold = 0; s_cool = 0; s_closeHold = -25; toast("CATALINA"); }
+    else { s_level = 0; s_scroll = 0; s_closeHold = 0; toast("CLOSED"); }
     say_cur();
     return;
   }
@@ -2157,7 +2217,7 @@ static void dump_cmds(void) {
   mkdir(DIR_CFG, 0777);
   FILE *f = fopen(F_LIST, "w");
   if (!f) return;
-  fprintf(f, "# CATALINA menu v22 - %d cmds / %d cats\n", g_cmd_n, NCAT);
+  fprintf(f, "# CATALINA menu v23 - %d cmds / %d cats\n", g_cmd_n, NCAT);
   fprintf(f, "# natives ok=%d/%d rejected=%d online=%d/%d layout=%d argc@%u args@%u\n",
           g_resolved, N_COUNT, g_rejected, ol_found(), OL_COUNT, g_layout, g_off_argc, g_off_args);
   fprintf(f, "# online missing ids:");
@@ -2166,11 +2226,11 @@ static void dump_cmds(void) {
   fprintf(f, "# ui display=%d scale=%d color=%d rect=%d varstr=%d model=%d anim=%d\n",
           g_ok[N_BG_TEXT], g_ok[N_BG_SCALE], g_ok[N_BG_COLOR], g_ok[N_DRAW_RECT], g_ok[N_VAR_STR],
           g_ok[N_SET_PLAYER_MODEL], g_ok[N_TASK_PLAY_ANIM]);
-  fprintf(f, "# world: groundz=%d createobj=%d place=%d tgt=%d rawinput=%d blip=%d\n",
+  fprintf(f, "# world: groundz=%d createobj=%d place=%d tgt=%d rawinput=%d blip=%d wp=%d radar=%d\n",
           g_ok[N_GROUND_Z], g_ok[N_CREATE_OBJ], g_ok[N_PLACE_GROUND], g_ok[N_SET_OBJ_TGT],
-          g_ok[N_IS_DIS_CTRL_PRESSED], g_ok[N_BLIP_ENT]);
+          g_ok[N_IS_DIS_CTRL_PRESSED], g_ok[N_BLIP_ENT], g_ok[N_GET_WAYPOINT_COORDS], g_ok[N_PLAYER_VISIBLE_LOC]);
   fprintf(f, "# controls: R1+O open | UP/DOWN (slow) | X enter/run | O exit | < > category\n");
-  fprintf(f, "# cmd.txt extras: model <name> | anim <dict> <anim> | ped <model> | treasure | goldpile | coins | rings | cards | arrows | jewel | eggs | colset | bag | bagcoins | bagarrows | bagrings | bagjewel | bagcards | bageggs | clear\n");
+  fprintf(f, "# cmd.txt extras: model <name> | anim <dict> <anim> | ped <model> | treasure | goldpile | coins | rings | cards | arrows | jewel | eggs | colset | bag | bagcoins | bagarrows | bagrings | bagjewel | bagcards | bageggs | tp | horse | offradar | clear\n");
   fprintf(f, "# unresolved/rejected native ids:");
   for (int i = 0; i < N_COUNT; i++) if (!g_ok[i]) fprintf(f, " %d", i);
   fprintf(f, "\n");
@@ -2241,7 +2301,7 @@ REALIGN static void hk_native(void *ctx) {
 
     if (!g_hook_live) {
       g_hook_live = 1;
-      klogf("LIVE v22 kind=%d calls=%u ui=%d cats=%d cmds=%d blk=%d rawinput=%d blip=%d world=%d",
+      klogf("LIVE v23 kind=%d calls=%u ui=%d cats=%d cmds=%d blk=%d rawinput=%d blip=%d world=%d",
             g_hook_kind, hk_calls, ui_ready(), NCAT, g_cmd_n, g_blk_n,
             g_ok[N_IS_DIS_CTRL_PRESSED], g_ok[N_BLIP_ENT], g_ok[N_CREATE_OBJ]);
       notify(ui_ready() ? "CATALINA LIVE - R1+O" : "CATALINA LIVE - see last.log");
@@ -2287,7 +2347,7 @@ static int init_all(void) {
 
   build_block_list();
   build_cmd_table();
-  klogf("init v22 base=%llx eu=%d ver=%s tid=%s",
+  klogf("init v23 base=%llx eu=%d ver=%s tid=%s",
         (unsigned long long)pi.base_address, is_eu, pi.version, pi.titleid);
   patches_init(pi.base_address, is_eu);
   ol_scan_wide_all(pi.base_address);
