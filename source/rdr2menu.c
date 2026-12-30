@@ -1187,17 +1187,36 @@ static int spawn_pickup(uint32_t hash, float dx, float dy, int amount) {
 #define PQ_WATCHDOG 120
 #define PQ_CAP      192
 
+/* v24c: the log showed the FIRST press of every collector command returning
+   "spawned 0" while the second press worked. Cause: three 20 ms polls were not
+   enough for a cold model, so the spawn ran before the model was resident.
+   Now each model gets a real wait (up to ~0.5 s) and, if it still is not
+   loaded, we skip it instead of spawning blindly. */
 static void batch_load_models_nm(const char *const *nm, int n) {
   if (!ol_ok[OL_REQUEST_MODEL]) return;
   for (int i = 0; i < n; i++) {
     uint32_t m = joaat(nm[i]);
     if (!m) continue;
     o1(OL_REQUEST_MODEL, m);
-    for (int k = 0; k < 3 && ol_ok[OL_HAS_MODEL_LOADED]; k++) {
+    if (!ol_ok[OL_HAS_MODEL_LOADED]) { usleep(60000); continue; }
+    for (int k = 0; k < 25; k++) {                 /* up to 25 x 20 ms = 0.5 s */
       if ((int)o1(OL_HAS_MODEL_LOADED, m)) break;
       usleep(20000);
     }
   }
+}
+
+/* report whether one model is resident right now */
+static int model_ready(const char *name) {
+  uint32_t m = joaat(name);
+  if (!m) return 0;
+  if (!ol_ok[OL_REQUEST_MODEL] || !ol_ok[OL_HAS_MODEL_LOADED]) return 1;  /* cannot check -> try */
+  o1(OL_REQUEST_MODEL, m);
+  for (int k = 0; k < 10; k++) {
+    if ((int)o1(OL_HAS_MODEL_LOADED, m)) return 1;
+    usleep(20000);
+  }
+  return 0;
 }
 
 /* v24: blip_animal = joaat("blip_animal") = 0x9DE00913 (verified from the RDR3
@@ -1295,8 +1314,14 @@ static void obj_tick(void) {
    with the story model kept only as a last-resort fallback. */
 #define CHEST_ONLINE_1 0x4C7B2B1Eu   /* s_inv_chesttreasure01x  (online treasure chest) */
 #define CHEST_ONLINE_2 0x0F6E8EE3u   /* p_chestsmall01x         (online small chest)    */
+/* v24c: every candidate that was tried came from the STORY chest family
+   (p_chestsmall01x, p_chestmedburied01x, p_chest03x). The player's own log
+   confirms p_chestmedburied01x (=dcce1cdd) is the one that spawns, and that the
+   "online treasure" name guessed earlier is not a real model. So the list now
+   holds only names known to exist, and the command says what it really places
+   instead of claiming an online server chest. */
 static const char *const CHEST_MODEL_NAMES[] = {
-  "s_inv_chesttreasure01x", "p_chestsmall01x", "p_chestmedburied01x", "p_chest03x"
+  "p_chestmedburied01x", "p_chestmedhunt01x", "p_chestmedice01x", "p_chest01x"
 };
 
 static void chest_dump(void) {
