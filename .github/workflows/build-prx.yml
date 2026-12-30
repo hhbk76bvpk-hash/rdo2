@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: rdr2menu-v5-${{ github.ref }}
+  group: rdr2menu-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,21 +34,28 @@ jobs:
             .tc
             OpenOrbis
             SDK
-          key: ps4-sdk-${{ runner.os }}-v1
+          key: ps4-sdk-${{ runner.os }}-v2
 
       - name: build
         id: build
         run: |
           set -o pipefail
           bash build.sh 2>&1 | tee build.log
+          FIRST="$(grep -m1 'error:' compile.log 2>/dev/null || true)"
+          if [ -n "$FIRST" ]; then echo "::error title=clang::$FIRST"; fi
+          tail -n 15 build.log
 
-      - name: build log
+      - name: summary
         if: always()
         run: |
           {
-            echo "### build.log (tail)"
+            echo "### rdr2menu build — run ${{ github.run_number }}"
             echo '```'
-            tail -n 60 build.log 2>/dev/null || echo "no build.log"
+            grep -m 20 -E 'error:|BUILD FAILED|missing' build.log 2>/dev/null || tail -n 40 build.log 2>/dev/null || echo "no build.log"
+            echo '```'
+            echo "### tail"
+            echo '```'
+            tail -n 25 build.log 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -56,28 +63,19 @@ jobs:
         if: always()
         with:
           name: build-log
-          path: build.log
+          path: |
+            build.log
+            compile.log
+            link.log
+            prx.log
           if-no-files-found: ignore
 
-      - name: numbered copy
-        if: success()
-        run: |
-          set -euo pipefail
-          ls -lh bin
-          PRX="$(ls bin/rdr2menu-v5.prx 2>/dev/null | head -n1 || true)"
-          [ -n "$PRX" ] || PRX="$(ls bin/*.prx 2>/dev/null | head -n1 || true)"
-          [ -n "$PRX" ] || { echo "no .prx in bin/ — see build.log"; exit 1; }
-          cp -f "$PRX" "bin/rdr2menu-v5-r${{ github.run_number }}.prx"
-          echo "built: $PRX"
-
-      - name: upload artifact
+      - name: upload prx
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: rdr2menu-v5
-          path: |
-            bin/rdr2menu-v5.prx
-            bin/rdr2menu-v5-r${{ github.run_number }}.prx
+          name: rdr2menu
+          path: bin/rdr2menu.prx
 
       - name: delete old releases
         if: success()
@@ -85,17 +83,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release list --limit 100 --json tagName -q '.[].tagName' > /tmp/tags.txt || true
-          while read -r t; do [ -n "$t" ] && gh release delete "$t" --yes --cleanup-tag || true; done < /tmp/tags.txt
+          gh release list --limit 100 --json tagName -q '.[].tagName' > /tmp/t.txt || true
+          while read -r t; do
+            [ -n "$t" ] && gh release delete "$t" --yes --cleanup-tag || true
+          done < /tmp/t.txt
 
-      - name: publish release v5
+      - name: publish release
         if: success()
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5
-          name: "rdr2menu v5 · build ${{ github.run_number }}"
-          files: |
-            bin/rdr2menu-v5.prx
-            bin/rdr2menu-v5-r${{ github.run_number }}.prx
+          tag_name: latest
+          name: "rdr2menu.prx · build ${{ github.run_number }}"
+          files: bin/rdr2menu.prx
           make_latest: true
