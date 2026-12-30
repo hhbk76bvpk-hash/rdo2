@@ -1,34 +1,19 @@
-/* ============================================================================
-   rdr2menu v5 — Red Dead Redemption 2 (PS4 1.32 / CUSA03041 · CUSA08519)
-   GoldHEN plugin, single file:
-     - 84 natives resolved by hash-anchor scan (`48 B9 <hash>` + `lea`)
-     - 61 commands: God/Super/Weapons/Horse + Loot pickups + Animals + XP/RANK/GOLD
-     - R1+O menu, pad polled via libScePad (fallback = in-game controls)
-     - FTP: /data/RDR2Menu/cmd.txt   ·   list: /data/RDR2Menu/cmds.txt
-   build: ./build.sh  ->  bin/rdr2menu-v5.prx
-   ========================================================================== */
-
+/* rdr2menu — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
+   61 cmd: God/Super/Weapons/Horse + Loot pickups + Animals + XP/RANK/GOLD
+   R1+O menu · FTP: /data/RDR2Menu/cmd.txt · /data/RDR2Menu/cmds.txt */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <Common.h>
 
-#include <orbis/libkernel.h>
-
-#if defined(__has_include)
-#  if __has_include(<Common.h>)
-#    include <Common.h>
-#  elif __has_include(<common.h>)
-#    include <common.h>
-#  endif
-#else
-#  include <Common.h>
-#endif
-
+#ifndef TEX_ICON_SYSTEM
 #define TEX_ICON_SYSTEM "cxml://psnotification/tex_icon_system"
+#endif
 #define attr_public __attribute__((visibility("default")))
 #define attr_module_hidden __attribute__((weak)) __attribute__((visibility("hidden")))
 
@@ -37,13 +22,11 @@
 #define F_LIST  DIR_CFG "/cmds.txt"
 
 attr_public const char *g_pluginName    = "rdr2menu";
-attr_public const char *g_pluginDesc    = "RDR2 v5 - 61 cmds + online pickups + xp/rank/gold";
+attr_public const char *g_pluginDesc    = "RDR2 - 61 cmds + online pickups + xp/rank/gold";
 attr_public const char *g_pluginAuth    = "Unrestricted";
-attr_public uint32_t    g_pluginVersion = 0x00050000;
+attr_public uint32_t    g_pluginVersion = 0x00050100;
 
-/* ==========================================================================
-   0) online API prototypes (implemented in section 3)
-   ========================================================================== */
+/* ---------- online prototypes ---------- */
 void        ol_init(uint64_t base, int is_eu);
 void        ol_tick(void);
 int         ol_cmd(const char *line);
@@ -54,9 +37,7 @@ void ol_deer(void); void ol_bear(void); void ol_cougar(void); void ol_elk(void);
 void ol_kill_all(void); void ol_clear(void);
 void ol_xp_big(void); void ol_rank_add(void); void ol_gold_stat(void);
 
-/* ==========================================================================
-   1) patch state + command table types
-   ========================================================================== */
+/* ---------- state ---------- */
 typedef struct {
   int god, never_wanted, super_run, super_swim, super_jump, invisible, slow_mo;
   int inf_stamina, inf_deadeye, ignore, no_satchel;
@@ -71,9 +52,7 @@ PatchState g_ps = { .weather = 0, .hour = 22, .minute = 0, .money_sel = 2 };
 PatchCmd   g_cmd[96];
 int        g_cmd_n = 0;
 
-/* ==========================================================================
-   2) native call machinery — anchor scan for hash + resolve function pointer
-   ========================================================================== */
+/* ---------- native call machinery ---------- */
 typedef struct { void *ret; uint32_t argc; uint32_t pad; void *args; } NativeCtx;
 typedef void (*native_fn)(NativeCtx *);
 
@@ -267,9 +246,7 @@ int  patches_ctrl_p(uint32_t c)    { return (int)n2(N_IS_CONTROL_PRESSED, 0, c);
 int  patches_ctrl_just(uint32_t c) { return (int)n2(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, c); }
 void patches_block_ctrl(uint32_t c){ n3(N_DISABLE_CONTROL_ACTION, 0, c, 1); n2(N_SET_INPUT_EXCLUSIVE, 0, c); }
 
-/* ==========================================================================
-   3) commands (game natives)
-   ========================================================================== */
+/* ---------- commands ---------- */
 static const uint32_t WEAPONS[] = {
   0x169F59F7u,0x16D655F7u,0x7BBD1FF6u,0x0797FBF5u,0x83DD5617u,0x5B2D26B5u,
   0x020D13FFu,0x657065D6u,0x8580C63Eu,0x5B78B8DDu,0xF5175BA1u,0xA84762ECu,
@@ -444,9 +421,7 @@ static void act_hon_down(void) { int *s = global_slot(11170); patches_honor((s ?
 static void act_hon_max(void)  { patches_honor(honor_limit()); }
 static void act_hon_min(void)  { patches_honor(-honor_limit()); }
 
-/* ==========================================================================
-   4) tick
-   ========================================================================== */
+/* ---------- tick ---------- */
 typedef struct { int ped, god, stam; } Prot;
 static Prot s_pp, s_hp;
 static int s_god_player = -1, s_deadeye_player = -1;
@@ -616,9 +591,7 @@ void patches_tick(void) {
   ol_tick();
 }
 
-/* ==========================================================================
-   5) ONLINE PACK — pickups · animals · stat XP/RANK/GOLD
-   ========================================================================== */
+/* ---------- ONLINE pack ---------- */
 typedef struct { void *ret; uint32_t argc; uint32_t pad; void *args; } OlCtx;
 typedef void (*ol_fn)(OlCtx *);
 
@@ -647,7 +620,7 @@ static const uint64_t OL_HASH[OL_COUNT] = {
   [OL_STAT_SET_INT]          = 0xA4DDF5DF95E65EEEULL,
 };
 
-#define PK_MONEY         0xFE18F3AFu  /* PICKUP_MONEY_VARIABLE */
+#define PK_MONEY         0xFE18F3AFu
 #define PK_HEALTH        0x8F707C18u
 #define PK_AMMO_REV      0x75F94AACu
 #define PK_AMMO_PISTOL   0x20796A82u
@@ -657,20 +630,9 @@ static const uint64_t OL_HASH[OL_COUNT] = {
 #define PK_AMMO_ARROW    0xED1D97D9u
 
 static const uint32_t PK_WEAPONS[] = {
-  0x7529BF7Du, /* REVOLVER_NAVY         */
-  0xA1056434u, /* REVOLVER_SCHOFIELD_MP */
-  0x7DF5564Du, /* PISTOL_MAUSER_MP      */
-  0x19415C3Eu, /* RIFLE_BOLTACTION_MP   */
-  0x0902CD97u, /* SHOTGUN_SEMIAUTO_MP   */
-  0x93B44132u, /* REPEATER_EVANS        */
-  0x8985B0D1u, /* SNIPERRIFLE_CARCANO_MP*/
-  0x32F1BEF3u, /* BOW_MP                */
-  0x62EE031Eu, /* THROWN_DYNAMITE       */
-  0xA03353ABu, /* THROWN_MOLOTOV        */
-  0xCA7C4CFEu, /* THROWN_TOMAHAWK       */
-  0x8E6F035Du, /* MELEE_HATCHET         */
-  0x3858F8F0u, /* MELEE_LASSO_MP        */
-  0xD28C2FCBu, /* MELEE_MACHETE         */
+  0x7529BF7Du, 0xA1056434u, 0x7DF5564Du, 0x19415C3Eu, 0x0902CD97u, 0x93B44132u,
+  0x8985B0D1u, 0x32F1BEF3u, 0x62EE031Eu, 0xA03353ABu, 0xCA7C4CFEu, 0x8E6F035Du,
+  0x3858F8F0u, 0xD28C2FCBu,
 };
 #define NPK_W ((int)(sizeof PK_WEAPONS / sizeof PK_WEAPONS[0]))
 
@@ -897,9 +859,7 @@ void ol_init(uint64_t base, int is_eu) {
   }
 }
 
-/* ==========================================================================
-   6) command table + dispatch
-   ========================================================================== */
+/* ---------- command table ---------- */
 static void build_cmd_table(void) {
   int n = 0;
 #define CMD(name, kind, flag, fn) do { g_cmd[n].name = name; g_cmd[n].kind = kind; g_cmd[n].flag = flag; g_cmd[n].run = fn; n++; } while (0)
@@ -949,7 +909,6 @@ static void build_cmd_table(void) {
   CMD("Time: Night 22:00",      1, 0, act_t_night);
   CMD("Time: Noon 12:00",       1, 0, act_t_noon);
   CMD("Time: Dawn 06:00",       1, 0, act_t_dawn);
-  /* ---- ONLINE ---- */
   CMD("* Loot Chest",           1, 0, ol_loot);
   CMD("Money Bag x1",           1, 0, ol_money1);
   CMD("Money Step",             1, 0, ol_money_step);
@@ -1007,9 +966,7 @@ int patches_cmd(const char *line) {
   snprintf(s_msg, sizeof s_msg, "unknown: %s", b); return 1;
 }
 
-/* ==========================================================================
-   7) menu (pad poll), cmds.txt dump, detour hook, plugin entrypoints
-   ========================================================================== */
+/* ---------- notify / pad / menu / hook ---------- */
 static void notify(const char *fmt, ...) {
   OrbisNotificationRequest req; memset(&req, 0, sizeof req);
   va_list ap; va_start(ap, fmt); vsnprintf(req.message, sizeof req.message, fmt, ap); va_end(ap);
@@ -1018,7 +975,6 @@ static void notify(const char *fmt, ...) {
   sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
 }
 
-/* --- libScePad (dynamic: sceKernelLoadStartModule + sceKernelDlsym) --- */
 typedef int (*pad_open_t)(int, int, int, void *);
 typedef int (*pad_read_t)(int, void *);
 static pad_open_t pPadOpen = NULL;
@@ -1119,7 +1075,7 @@ static void dump_cmds(int found, int total, int pok) {
   mkdir(DIR_CFG, 0777);
   FILE *f = fopen(F_LIST, "w");
   if (!f) return;
-  fprintf(f, "# rdr2menu v5 - %d cmds\n", g_cmd_n);
+  fprintf(f, "# rdr2menu - %d cmds\n", g_cmd_n);
   fprintf(f, "# natives=%d/%d pad=%s open=R1+Circle\n", found, total, pok ? "OK" : "NO");
   for (int i = 0; i < g_cmd_n; i++)
     fprintf(f, "%02d | %s | %s\n", i + 1, g_cmd[i].name, g_cmd[i].kind ? "EXEC" : "TOGGLE");
@@ -1159,7 +1115,7 @@ static int init_all(void) {
   patches_init(pi.base_address, is_eu);
   int pok = pad_init();
   dump_cmds(patches_found(), patches_total(), pok);
-  notify("rdr2menu v5 - %d cmds - natives %d/%d", g_cmd_n, patches_found(), patches_total());
+  notify("rdr2menu - %d cmds - natives %d/%d", g_cmd_n, patches_found(), patches_total());
   notify("pad %s - hooking...", pok ? "OK" : "NO");
 
   uint64_t gpp = patches_get_player_ped();
