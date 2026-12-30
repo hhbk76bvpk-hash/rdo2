@@ -27,21 +27,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld llvm make git curl
 
-      - name: cache tarball + sdk (v4 = official toolchain)
+      - name: cache tarball + sdk
         uses: actions/cache@v4
         with:
           path: |
             .tc
             SDK
-          key: ps4-sdk-${{ runner.os }}-v4
+          key: ps4-sdk-${{ runner.os }}-v5
 
       - name: build
         id: build
         run: |
           set -o pipefail
           bash build.sh 2>&1 | tee build.log
-          [ -f compile.log ] && { FIRST="$(grep -m1 'error:' compile.log || true)"; [ -n "$FIRST" ] && echo "::error title=clang::$FIRST"; } || true
-          tail -n 15 build.log
 
       - name: summary
         if: always()
@@ -49,11 +47,11 @@ jobs:
           {
             echo "### rdr2menu build — run ${{ github.run_number }}"
             echo '```'
-            grep -m 25 -E 'error:|BUILD FAILED|missing|link ok|DONE' build.log 2>/dev/null || tail -n 40 build.log 2>/dev/null || echo "no build.log"
+            grep -m 25 -E 'stubs in tarball|libSceLibcInternal|link ok|DONE|error:|BUILD FAILED' build.log 2>/dev/null || true
             echo '```'
             echo "### tail"
             echo '```'
-            tail -n 25 build.log 2>/dev/null || true
+            tail -n 30 build.log 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -66,6 +64,7 @@ jobs:
             compile.log
             link.log
             prx.log
+            sdk.log
           if-no-files-found: ignore
 
       - name: upload prx
@@ -82,9 +81,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release list --limit 100 --json tagName -q '.[].tagName' > /tmp/t.txt || true
-          while read -r t; do
-            [ -n "$t" ] && gh release delete "$t" --yes --cleanup-tag || true
-          done < /tmp/t.txt
+          while read -r t; do [ -n "$t" ] && gh release delete "$t" --yes --cleanup-tag || true; done < /tmp/t.txt
 
       - name: publish release
         if: success()
