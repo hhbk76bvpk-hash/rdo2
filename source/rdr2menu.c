@@ -1,10 +1,7 @@
-/* rdr2menu v15 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
-   CATALINA — black submenu menu (X enter/run, O back/close), no L1 paging,
-   hold-to-scroll, legendary animals, collector, treasure.
-   v15: fixed 0xFFFFFF2Au typo, game controls blocked while menu is open
-        (pause/move/look/attack/satchel/map), closed badge hidden.
-   log: /data/RDR2Menu/last.log · kill: /data/RDR2Menu/disable
-   open: R1+O or UP+DOWN | UP/DOWN | X enter/run | O back | < > category */
+/* rdr2menu v16 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
+   CATALINA black submenu menu
+   v16: O closes from any level, triangle removed from accept, slower nav,
+        shaped Arabic title, MODEL + ANIM categories, model/anim cmd.txt */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -38,12 +35,13 @@
 #define F_ARM    DIR_CFG "/arm"
 #define F_SAFE   DIR_CFG "/safe"
 
-#define TITLE_AR "\xD9\x83\xD8\xA7\xD8\xAA\xD9\x84\xD9\x8A\xD9\x86\xD8\xA7"  /* كاتلينا */
+/* "كاتلينا" — Arabic presentation forms, visual order for LTR renderer */
+#define TITLE_AR "\xEF\xBA\x8E\xEF\xBB\xA8\xEF\xBB\xB4\xEF\xBB\xA0\xEF\xBA\x97\xEF\xBA\x8E\xEF\xBB\x9B"
 
 attr_public const char *g_pluginName    = "rdr2menu";
-attr_public const char *g_pluginDesc    = "CATALINA menu - v15 (legendary + collector + treasure)";
+attr_public const char *g_pluginDesc    = "CATALINA menu - v16 (models + anims + legend + collector)";
 attr_public const char *g_pluginAuth    = "Unrestricted";
-attr_public uint32_t    g_pluginVersion = 0x000F0000u;
+attr_public uint32_t    g_pluginVersion = 0x00100000u;
 
 /* ---------- tiny formatter + raw logger ---------- */
 static int s_n(char *d, int cap, int p, const char *s) {
@@ -121,9 +119,9 @@ static int  ol_active(void);
 static int  ol_validate(void);
 
 /* ---------- categories ---------- */
-enum { C_PLAYER, C_WEAPONS, C_HORSE, C_WORLD, C_ONLINE, C_LEGEND, C_COLLECT, NCAT };
+enum { C_PLAYER, C_WEAPONS, C_HORSE, C_WORLD, C_ONLINE, C_LEGEND, C_COLLECT, C_MODEL, C_ANIM, NCAT };
 static const char *CAT_NAME[NCAT] = {
-  "PLAYER", "WEAPONS", "HORSE", "WORLD", "ONLINE", "LEGENDARY", "COLLECTOR"
+  "PLAYER", "WEAPONS", "HORSE", "WORLD", "ONLINE", "LEGENDARY", "COLLECTOR", "MODEL", "ANIM"
 };
 typedef struct { const char *name; int first, count; } Cat;
 static Cat CATS[NCAT];
@@ -140,7 +138,7 @@ typedef struct {
 
 typedef struct { const char *name; unsigned char kind; int *flag; void (*run)(void); unsigned char cat; } PatchCmd;
 PatchState g_ps = { .weather = 0, .hour = 22, .minute = 0, .money_sel = 2 };
-PatchCmd   g_cmd[96];
+PatchCmd   g_cmd[128];
 int        g_cmd_n = 0;
 
 /* ---------- native call machinery ---------- */
@@ -175,6 +173,7 @@ enum {
   N_IS_CONTROL_PRESSED, N_IS_DISABLED_CONTROL_JUST_PRESSED, N_DISABLE_CONTROL_ACTION,
   N_SET_INPUT_EXCLUSIVE, N_WAIT,
   N_BG_TEXT, N_BG_SCALE, N_BG_COLOR, N_DRAW_RECT, N_VAR_STR,
+  N_TASK_PLAY_ANIM, N_SET_PLAYER_MODEL,
   N_COUNT
 };
 
@@ -268,6 +267,8 @@ static const Nat g_tab[N_COUNT] = {
   [N_BG_COLOR]                         = { 0x16FA5CE47F184F1EULL, 0 },
   [N_DRAW_RECT]                        = { 0x405224591DF02025ULL, 0 },
   [N_VAR_STR]                          = { 0xFA925AC00EB830B9ULL, 0 },
+  [N_TASK_PLAY_ANIM]                   = { 0xEA47FE3719165B94ULL, 0 },
+  [N_SET_PLAYER_MODEL]                 = { 0xED40380076A31506ULL, 0 },
 };
 
 static uint64_t g_addr[N_COUNT];
@@ -395,8 +396,9 @@ void patches_init(uint64_t base, int is_eu) {
   klogf("key natives: frame=%d playerid=%d pedid=%d ped=%d ctrl=%d wait=%d",
         g_ok[N_GET_FRAME_COUNT], g_ok[N_PLAYER_ID], g_ok[N_PLAYER_PED_ID],
         g_ok[N_GET_PLAYER_PED], g_ok[N_IS_CONTROL_PRESSED], g_ok[N_WAIT]);
-  klogf("ui natives: bgtext=%d scale=%d color=%d rect=%d varstr=%d",
-        g_ok[N_BG_TEXT], g_ok[N_BG_SCALE], g_ok[N_BG_COLOR], g_ok[N_DRAW_RECT], g_ok[N_VAR_STR]);
+  klogf("ui natives: bgtext=%d scale=%d color=%d rect=%d varstr=%d model=%d anim=%d",
+        g_ok[N_BG_TEXT], g_ok[N_BG_SCALE], g_ok[N_BG_COLOR], g_ok[N_DRAW_RECT], g_ok[N_VAR_STR],
+        g_ok[N_SET_PLAYER_MODEL], g_ok[N_TASK_PLAY_ANIM]);
 }
 int patches_found(void) { return g_resolved; }
 int patches_total(void) { return N_COUNT; }
@@ -421,7 +423,7 @@ void patches_block_ctrl(uint32_t c){ n3(N_DISABLE_CONTROL_ACTION, 0, c, 1); n2(N
 /* ---------- commands ---------- */
 static const uint32_t WEAPONS[] = {
   0x169F59F7u,0x16D655F7u,0x7BBD1FF6u,0x0797FBF5u,0x83DD5617u,0x5B2D26B5u,
-  0x020D13FFu,0x657065D7u,0x8580C63Eu,0x5B78B8DDu,0xF5175BA1u,0xA84762ECu,
+  0x020D13FFu,0x657065D6u,0x8580C63Eu,0x5B78B8DDu,0xF5175BA1u,0xA84762ECu,
   0x95B24592u,0x7194721Eu,0x63F46DE6u,0x772C8DD6u,0xDDF7BC1Eu,0xE1D2B317u,
   0x53944780u,0x31B7B9FEu,0x6DFA071Bu,0x2250E150u,0x1765A8F8u,0x63CA782Au,
   0x6D9BB970u,0x88A8505Cu,0xD2718D48u,0xA5E972D7u,0x7F23B6C7u,0x09E12A01u,
@@ -877,28 +879,26 @@ static uint32_t joaat(const char *s) {
   return h;
 }
 
-/* ---------- v15: controls blocked while the menu is open ---------- */
+/* ---------- controls blocked while the menu is open ---------- */
 #define N_BLK 14
 static uint32_t g_blk[N_BLK];
 static int      g_blk_n = 0;
 static void build_block_list(void) {
-  /* verified joaat of these names:
-     INPUT_FRONTEND_ACCEPT=0xC7B5340A  INPUT_FRONTEND_CANCEL=0x156F7119 */
   static const char *nm[N_BLK] = {
-    "INPUT_FRONTEND_PAUSE",           /* 0xD82E0BD2 - pause / map */
-    "INPUT_FRONTEND_PAUSE_ALTERNATE", /* 0x4A903C11 */
-    "INPUT_MOVE_UP",                  /* 0x8795C4ED */
-    "INPUT_MOVE_DOWN",                /* 0x95B605F9 */
-    "INPUT_MOVE_LEFT",                /* 0xF1F1F91D */
-    "INPUT_MOVE_RIGHT",               /* 0xB6334FAC */
-    "INPUT_LOOK_UD",                  /* 0xD2047988 */
-    "INPUT_LOOK_LR",                  /* 0xA987235F */
-    "INPUT_ATTACK",                   /* 0x07CE1E61 */
-    "INPUT_AIM",                      /* 0xF84FA74F */
-    "INPUT_MELEE_ATTACK",             /* 0xB2F377E8 */
-    "INPUT_JUMP",                     /* 0xD9D0E1C0 */
-    "INPUT_OPEN_SATCHEL_MENU",        /* 0x4CC0E2FE */
-    "INPUT_FRONTEND_MAP",             /* 0xBB4664E4 */
+    "INPUT_FRONTEND_PAUSE",
+    "INPUT_FRONTEND_PAUSE_ALTERNATE",
+    "INPUT_MOVE_UP",
+    "INPUT_MOVE_DOWN",
+    "INPUT_MOVE_LEFT",
+    "INPUT_MOVE_RIGHT",
+    "INPUT_LOOK_UD",
+    "INPUT_LOOK_LR",
+    "INPUT_ATTACK",
+    "INPUT_AIM",
+    "INPUT_MELEE_ATTACK",
+    "INPUT_JUMP",
+    "INPUT_OPEN_SATCHEL_MENU",
+    "INPUT_FRONTEND_MAP",
   };
   g_blk_n = 0;
   for (int i = 0; i < N_BLK; i++) g_blk[g_blk_n++] = joaat(nm[i]);
@@ -1035,7 +1035,6 @@ static void kill_peds_quiet(void) {
     if (ol_peds[i]) { uint64_t a[2] = { (uint32_t)ol_peds[i], 0 }; ocall(OL_SET_ENTITY_HEALTH, a, 2); }
 }
 
-/* collector: try name hashes one by one; fall back to money bags */
 static void col_spawn(const char *const *nm, int n, const char *label) {
   if (!ol_base || !get_pos()) { ol_say("Collector: no coords"); return; }
   int ok = 0;
@@ -1250,7 +1249,7 @@ void ol_init(uint64_t base, int is_eu) {
   memset(ol_ok, 0, sizeof ol_ok);
 }
 
-/* ---------- legendary animals (name candidates, first loadable wins) ---------- */
+/* ---------- legendary animals ---------- */
 static const char *const LM_BEAR[]   = { "a_c_bear_legendary_01", "a_c_bear_01" };
 static const char *const LM_BISON[]  = { "a_c_bison_legendary_01", "a_c_bison_01" };
 static const char *const LM_BOAR[]   = { "a_c_boar_legendary_01", "a_c_boar_01" };
@@ -1282,6 +1281,71 @@ LEG(leg_moose,  LM_MOOSE,  "Legendary Moose queued")
 LEG(leg_panth,  LM_PANTH,  "Legendary Panther queued")
 LEG(leg_ram,    LM_RAM,    "Legendary Ram queued")
 LEG(leg_wolf,   LM_WOLF,   "Legendary Wolf queued")
+
+/* ---------- MODEL change (SET_PLAYER_MODEL, requested + loaded first) ---------- */
+static uint32_t s_pm = 0;
+static int      s_pmw = 0;
+static void set_model_name(const char *name, const char *label) {
+  if (!name || !name[0]) return;
+  if (!g_ok[N_SET_PLAYER_MODEL]) { ol_say("SET_PLAYER_MODEL missing"); return; }
+  if (!ol_ok[OL_REQUEST_MODEL] || !ol_ok[OL_HAS_MODEL_LOADED]) { ol_say("model natives missing"); return; }
+  s_pm = joaat(name); s_pmw = 0;
+  o1(OL_REQUEST_MODEL, s_pm);
+  snprintf(o_msg, sizeof o_msg, "model %s", label ? label : name);
+}
+static void model_tick(void) {
+  if (!s_pm) return;
+  if (!g_ok[N_SET_PLAYER_MODEL] || !ol_ok[OL_HAS_MODEL_LOADED]) { s_pm = 0; return; }
+  s_pmw++;
+  if ((int)o1(OL_HAS_MODEL_LOADED, s_pm)) {
+    int pl = cur_player();
+    if (pl) n2(N_SET_PLAYER_MODEL, (uint32_t)pl, s_pm);
+    s_pm = 0; s_pmw = 0;
+  } else if (s_pmw > 300) s_pm = 0;
+}
+#define MDL(fn, nm, txt) static void fn(void) { set_model_name(nm, txt); }
+MDL(md_arthur,  "player_zero",   "Arthur")
+MDL(md_john,    "player_three",  "John")
+MDL(md_mpm,     "mp_male",       "Online M")
+MDL(md_mpf,     "mp_female",     "Online F")
+MDL(md_bear,    "a_c_bearblack_01", "Bear")
+MDL(md_grizzly, "a_c_beargrizzly_01", "Grizzly")
+MDL(md_wolf,    "a_c_wolf_01",   "Wolf")
+MDL(md_coyote,  "a_c_coyote_01", "Coyote")
+MDL(md_cougar,  "a_c_cougar_01", "Cougar")
+MDL(md_panther, "a_c_panther_01", "Panther")
+MDL(md_gator,   "a_c_alligator_01", "Gator")
+MDL(md_eagle,   "a_c_eagle_01",  "Eagle")
+MDL(md_bison,   "a_c_buffalo_01", "Bison")
+MDL(md_moose,   "a_c_moose_01",  "Moose")
+MDL(md_deer,    "a_c_deer_01",   "Deer")
+MDL(md_horse,   "a_c_horse_01",  "Horse")
+MDL(md_boar,    "a_c_boar_01",   "Boar")
+MDL(md_fox,     "a_c_fox_01",    "Fox")
+MDL(md_cow,     "a_c_cow_01",    "Cow")
+MDL(md_dog,     "a_c_dog_01",    "Dog")
+
+/* ---------- ANIM (TASK_PLAY_ANIM) ---------- */
+static void play_anim(const char *dict, const char *an) {
+  int ped = cur_ped();
+  if (!ped || !g_ok[N_TASK_PLAY_ANIM]) { ol_say("TASK_PLAY_ANIM missing"); return; }
+  if (!dict || !an) return;
+  uint64_t a[12] = { (uint32_t)ped, (uint64_t)(uintptr_t)dict, (uint64_t)(uintptr_t)an,
+    F(4.0f), F(-4.0f), (uint64_t)-1, 1, F(0.0f), 0, 0, 0, 0 };
+  call_nat(N_TASK_PLAY_ANIM, a, 12);
+  snprintf(o_msg, sizeof o_msg, "anim %s", an);
+}
+#define ANM(fn, d, n) static void fn(void) { play_anim((d), (n)); }
+ANM(an_wave,  "script_common@gestures@", "gesture_wave")
+ANM(an_dance, "script_common@gestures@", "gesture_dance")
+ANM(an_cheer, "script_common@gestures@", "gesture_cheer")
+ANM(an_point, "script_common@gestures@", "gesture_point")
+ANM(an_fight, "script_common@gestures@", "gesture_fight")
+ANM(an_hands, "script_common@gestures@", "gesture_hands_up")
+ANM(an_drink, "amb@world_human_drinking@beer@male@base", "base")
+ANM(an_smoke, "amb@world_human_smoking@male@base", "base")
+ANM(an_sit,   "amb@world_human_sit_chair@male@base", "base")
+ANM(an_sleep, "amb@world_human_sleep@male@base", "base")
 
 /* ---------- command table ---------- */
 static void build_cmd_table(void) {
@@ -1375,6 +1439,38 @@ static void build_cmd_table(void) {
     { "Collector: Full Set",    1, 0, ol_col_full,           C_COLLECT },
     { "Treasure Chest",         1, 0, ol_treasure,           C_COLLECT },
     { "Gold Pile",              1, 0, ol_gold_pile,          C_COLLECT },
+    /* MODEL */
+    { "Arthur",                 1, 0, md_arthur,             C_MODEL },
+    { "John",                   1, 0, md_john,               C_MODEL },
+    { "Online Male",            1, 0, md_mpm,                C_MODEL },
+    { "Online Female",          1, 0, md_mpf,                C_MODEL },
+    { "Bear",                   1, 0, md_bear,               C_MODEL },
+    { "Grizzly",                1, 0, md_grizzly,            C_MODEL },
+    { "Wolf",                   1, 0, md_wolf,               C_MODEL },
+    { "Coyote",                 1, 0, md_coyote,             C_MODEL },
+    { "Cougar",                 1, 0, md_cougar,             C_MODEL },
+    { "Panther",                1, 0, md_panther,            C_MODEL },
+    { "Alligator",              1, 0, md_gator,              C_MODEL },
+    { "Eagle",                  1, 0, md_eagle,              C_MODEL },
+    { "Bison",                  1, 0, md_bison,              C_MODEL },
+    { "Moose",                  1, 0, md_moose,              C_MODEL },
+    { "Deer",                   1, 0, md_deer,               C_MODEL },
+    { "Horse",                  1, 0, md_horse,              C_MODEL },
+    { "Boar",                   1, 0, md_boar,               C_MODEL },
+    { "Fox",                    1, 0, md_fox,                C_MODEL },
+    { "Cow",                    1, 0, md_cow,                C_MODEL },
+    { "Dog",                    1, 0, md_dog,                C_MODEL },
+    /* ANIM */
+    { "Wave",                   1, 0, an_wave,               C_ANIM },
+    { "Dance",                  1, 0, an_dance,              C_ANIM },
+    { "Cheer",                  1, 0, an_cheer,              C_ANIM },
+    { "Point",                  1, 0, an_point,              C_ANIM },
+    { "Fight",                  1, 0, an_fight,              C_ANIM },
+    { "Hands Up",               1, 0, an_hands,              C_ANIM },
+    { "Drink",                  1, 0, an_drink,              C_ANIM },
+    { "Smoke",                  1, 0, an_smoke,              C_ANIM },
+    { "Sit",                    1, 0, an_sit,                C_ANIM },
+    { "Sleep",                  1, 0, an_sleep,              C_ANIM },
   };
   int n = (int)(sizeof(t) / sizeof(t[0]));
   int cap = (int)(sizeof(g_cmd) / sizeof(g_cmd[0]));
@@ -1418,6 +1514,12 @@ int patches_cmd(const char *line) {
   if (!strcmp(b, "upgrade")) { act_max_upgrade();  strcpy(p_msg, "max upgrade"); return 1; }
   if (!strcmp(b, "off"))     { patches_all_off();  strcpy(p_msg, "all off"); return 1; }
   if (!strncmp(b, "god ", 4)){ g_ps.god = atoi(b + 4) ? 1 : 0; snprintf(p_msg, sizeof p_msg, "god %d", g_ps.god); return 1; }
+  if (!strncmp(b, "model ", 6)) { set_model_name(b + 6, b + 6); snprintf(p_msg, sizeof p_msg, "%s", ol_msg()); return 1; }
+  if (!strncmp(b, "anim ", 5)) {
+    char d[48], n[40];
+    if (sscanf(b + 5, "%47s %39s", d, n) == 2) { play_anim(d, n); snprintf(p_msg, sizeof p_msg, "%s", ol_msg()); return 1; }
+    snprintf(p_msg, sizeof p_msg, "anim <dict> <name>"); return 1;
+  }
   if (!strncmp(b, "run ", 4)) {
     const char *q = b + 4;
     for (int i = 0; i < g_cmd_n; i++)
@@ -1453,7 +1555,6 @@ static void notify(const char *fmt, ...) {
 #define B_RIGHT  0x0020u
 #define B_DOWN   0x0040u
 #define B_LEFT   0x0080u
-#define B_L1     0x0400u
 #define B_R1     0x0800u
 #define B_CIRCLE 0x2000u
 #define B_CROSS  0x4000u
@@ -1461,14 +1562,13 @@ static void notify(const char *fmt, ...) {
 static uint32_t read_buttons(void) {
   uint32_t b = 0;
   if (!g_ok[N_IS_CONTROL_PRESSED]) return 0;
-  if (patches_ctrl_p(0x17BEC168u)) b |= B_R1;
-  if (patches_ctrl_p(0x156F7119u)) b |= B_CIRCLE;
+  if (patches_ctrl_p(0x17BEC168u)) b |= B_R1;       /* RB / R1 */
+  if (patches_ctrl_p(0x156F7119u)) b |= B_CIRCLE;   /* INPUT_FRONTEND_CANCEL = O */
   if (patches_ctrl_p(0x6319DB71u)) b |= B_UP;
   if (patches_ctrl_p(0x05CA7C52u)) b |= B_DOWN;
   if (patches_ctrl_p(0xA65EBAB4u)) b |= B_LEFT;
   if (patches_ctrl_p(0xDEB34313u)) b |= B_RIGHT;
-  if (patches_ctrl_p(0xC7B5340Au)) b |= B_CROSS;
-  if (patches_ctrl_p(0xCEFD9220u)) b |= B_CROSS;
+  if (patches_ctrl_p(0xC7B5340Au)) b |= B_CROSS;    /* INPUT_FRONTEND_ACCEPT = X only */
   return b;
 }
 
@@ -1512,14 +1612,14 @@ static int ui_ready(void) { return g_ok[N_BG_TEXT] ? 1 : 0; }
 #define UI_X    0.032f
 #define UI_Y    0.048f
 #define UI_W    0.262f
-#define H_HDR   0.055f
+#define H_HDR   0.058f
 #define H_TAB   0.028f
 #define H_ROW   0.0300f
 #define ROW_VIS 11
 #define H_FTR   0.034f
 
 static int      s_open = 0, s_level = 0, s_catSel = 0, s_sel = 0, s_scroll = 0, s_combo = 0;
-static int      s_hold = 0;
+static int      s_hold = 0, s_cool = 0, s_closeHold = 0;
 static uint32_t s_prev = 0;
 static char     s_toast[56];
 static int      s_toast_f = 0;
@@ -1538,30 +1638,48 @@ static void say_cur(void) {
          c->kind == 0 ? ((c->flag && *c->flag) ? "ON" : "OFF") : "EXEC");
 }
 
+static void close_menu(void) {
+  s_open = 0; s_level = 0; s_scroll = 0; s_hold = 0; s_cool = 0; s_closeHold = 0;
+  toast("CLOSED");
+}
+
 static void menu_frame(uint32_t b) {
   if (g_cmd_n <= 0) return;
   uint32_t jp = b & ~s_prev;
   s_prev = b;
+  if (s_cool > 0) s_cool--;
 
+  /* open combo: R1+O or UP+DOWN */
   int combo = ((b & (B_R1 | B_CIRCLE)) == (B_R1 | B_CIRCLE)) ||
               ((b & (B_UP | B_DOWN)) == (B_UP | B_DOWN));
   if (combo && !s_combo) {
     s_combo = 1;
     s_open = !s_open;
-    if (s_open) { s_level = 0; s_scroll = 0; s_hold = 0; toast("CATALINA"); }
-    else toast("CLOSED");
+    if (s_open) { s_level = 0; s_scroll = 0; s_hold = 0; s_cool = 0; toast("CATALINA"); }
+    else { s_level = 0; s_scroll = 0; toast("CLOSED"); }
     say_cur();
     return;
   }
   s_combo = combo;
-  if (!s_open) { s_hold = 0; return; }
+  if (!s_open) { s_hold = 0; s_closeHold = 0; return; }
 
+  /* O = leave the menu completely (from any level). hold = 25 ticks force close */
+  if (b & B_CIRCLE) {
+    s_closeHold++;
+    if ((jp & B_CIRCLE) || s_closeHold > 25) {
+      close_menu();
+      if (!ui_ready()) notify("MENU OFF");
+      return;
+    }
+  } else s_closeHold = 0;
+
+  /* slower navigation: first press immediate-ish, repeats only after hold */
   int move = 0;
-  if (jp & B_DOWN)      { move = 1;  s_hold = 0; }
-  else if (jp & B_UP)   { move = -1; s_hold = 0; }
+  if (jp & B_DOWN) { move = 1; s_hold = 0; s_cool = 6; }
+  else if (jp & B_UP) { move = -1; s_hold = 0; s_cool = 6; }
   else if (b & (B_UP | B_DOWN)) {
     s_hold++;
-    if (s_hold > 8 && (s_hold & 1) == 0) move = (b & B_DOWN) ? 1 : -1;
+    if (s_hold > 30 && s_cool == 0) { move = (b & B_DOWN) ? 1 : -1; s_hold = 22; s_cool = 8; }
   } else s_hold = 0;
 
   if (s_level == 0) {
@@ -1572,7 +1690,7 @@ static void menu_frame(uint32_t b) {
       s_level = 1; s_sel = CATS[s_catSel].first; s_scroll = 0;
       toast(CATS[s_catSel].name);
       say_cur();
-    } else if (jp & B_CIRCLE) { s_open = 0; toast("CLOSED"); }
+    }
   } else {
     int first = CATS[s_catSel].first, cnt = CATS[s_catSel].count, last = first + cnt - 1;
     if (move) {
@@ -1594,15 +1712,13 @@ static void menu_frame(uint32_t b) {
         toast(t);
         if (!ui_ready()) notify("%s", t);
       }
-    } else if (jp & B_CIRCLE) { s_level = 0; s_scroll = 0; toast("BACK"); }
+    }
   }
 }
 
 static void ui_render(void) {
   if (s_toast_f > 0) s_toast_f--;
   if (!ui_ready() || !g_cmd_n) return;
-
-  /* v15: nothing is drawn while the menu is closed (hint bar removed) */
   if (!s_open) return;
 
   int rows_n = (s_level == 0) ? NCAT : CATS[s_catSel].count;
@@ -1622,23 +1738,18 @@ static void ui_render(void) {
   float h_list = H_ROW * (float)vis;
   float h_all  = H_HDR + H_TAB + h_list + H_FTR + 0.012f;
 
-  /* panel */
   ui_rect(x, y, w, h_all, C_BG);
-  ui_rect(x, y, 0.005f, h_all, C_BAR);                 /* white spine */
+  ui_rect(x, y, 0.005f, h_all, C_BAR);
   ui_rect(x, y, w, H_HDR, C_HDR);
   ui_rect(x, y + H_HDR - 0.0025f, w, 0.0025f, C_LINE);
   ui_rect(x, y + H_HDR + H_TAB - 0.0015f, w, 0.0015f, 0xFFFFFF33u);
 
-  /* header: كاتلينا + CATALINA */
-  ui_text(x + 0.018f, y + 0.012f, 0.52f, 0xFFFFFFFFu, TITLE_AR);
-  ui_text(x + w - 0.080f, y + 0.019f, 0.22f, C_DIM, "CATALINA");
+  /* header: كاتلينا (shaped) + CATALINA */
+  ui_text(x + 0.018f, y + 0.013f, 0.50f, 0xFFFFFFFFu, TITLE_AR);
+  ui_text(x + w - 0.082f, y + 0.021f, 0.22f, C_DIM, "CATALINA");
 
-  /* breadcrumb strip */
   if (s_level == 0) {
-    char b[40]; int p = 0;
-    p = s_n(b, (int)sizeof b, p, "MENU");
-    b[p] = 0;
-    ui_text(x + 0.014f, y + H_HDR + 0.004f, 0.26f, C_TXT, b);
+    ui_text(x + 0.014f, y + H_HDR + 0.004f, 0.26f, C_TXT, "MENU");
     ui_text(x + w - 0.017f, y + H_HDR + 0.004f, 0.24f, C_DIM, ">");
   } else {
     char b[48]; int p = 0;
@@ -1654,7 +1765,6 @@ static void ui_render(void) {
     ui_text(x + w - 0.052f, y + H_HDR + 0.004f, 0.24f, C_DIM, c);
   }
 
-  /* rows */
   float ry = y + H_HDR + H_TAB + 0.007f;
   for (int i = 0; i < vis; i++) {
     int r = s_scroll + i;
@@ -1686,13 +1796,12 @@ static void ui_render(void) {
   if (s_scroll + vis < rows_n)
     ui_text(x + w - 0.015f, ry - H_ROW + 0.003f, 0.22f, 0xEAEAEAFFu, "v");
 
-  /* footer */
   float fy = y + H_HDR + H_TAB + h_list + 0.007f;
-  ui_rect(x, fy - 0.004f, w, 0.0015f, 0xFFFFFF2Au);    /* v15: fixed literal */
+  ui_rect(x, fy - 0.004f, w, 0.0015f, 0xFFFFFF2Au);
   if (s_level == 0)
-    ui_text(x + 0.013f, fy + 0.002f, 0.215f, C_DIM, "X open    O close    < > cat");
+    ui_text(x + 0.013f, fy + 0.002f, 0.215f, C_DIM, "X open    O exit    < > cat");
   else
-    ui_text(x + 0.013f, fy + 0.002f, 0.215f, C_DIM, "X run/toggle    O back    < > cat");
+    ui_text(x + 0.013f, fy + 0.002f, 0.215f, C_DIM, "X run/toggle    O exit");
 
   if (s_toast_f > 0 && s_toast[0]) {
     ui_rect(x, fy + 0.030f, w, 0.027f, 0x000000C8u);
@@ -1732,15 +1841,14 @@ static void dump_cmds(void) {
   mkdir(DIR_CFG, 0777);
   FILE *f = fopen(F_LIST, "w");
   if (!f) return;
-  fprintf(f, "# CATALINA menu v15 - %d cmds / %d cats\n", g_cmd_n, NCAT);
+  fprintf(f, "# CATALINA menu v16 - %d cmds / %d cats\n", g_cmd_n, NCAT);
   fprintf(f, "# natives ok=%d/%d rejected=%d online=%d/%d layout=%d argc@%u args@%u\n",
           g_resolved, N_COUNT, g_rejected, ol_found(), OL_COUNT, g_layout, g_off_argc, g_off_args);
-  fprintf(f, "# ui display=%d scale=%d color=%d rect=%d varstr=%d\n",
-          g_ok[N_BG_TEXT], g_ok[N_BG_SCALE], g_ok[N_BG_COLOR], g_ok[N_DRAW_RECT], g_ok[N_VAR_STR]);
-  fprintf(f, "# controls: R1+O open | UP/DOWN | X enter/run | O back/close | < > category\n");
-  fprintf(f, "# while open: pause/move/look/attack/jump/satchel/map are blocked (disable_ctrl=%d)\n",
-          g_ok[N_DISABLE_CONTROL_ACTION]);
-  fprintf(f, "# cmd.txt extras: ped <model> | treasure | goldpile | coins | rings | cards | arrows | colset\n");
+  fprintf(f, "# ui display=%d scale=%d color=%d rect=%d varstr=%d model=%d anim=%d\n",
+          g_ok[N_BG_TEXT], g_ok[N_BG_SCALE], g_ok[N_BG_COLOR], g_ok[N_DRAW_RECT], g_ok[N_VAR_STR],
+          g_ok[N_SET_PLAYER_MODEL], g_ok[N_TASK_PLAY_ANIM]);
+  fprintf(f, "# controls: R1+O open | UP/DOWN (hold=repeat) | X enter/run | O exit | < > category\n");
+  fprintf(f, "# cmd.txt extras: model <name> | anim <dict> <anim> | ped <model> | treasure | goldpile | coins | rings | cards | arrows | colset\n");
   fprintf(f, "# unresolved/rejected native ids:");
   for (int i = 0; i < N_COUNT; i++) if (!g_ok[i]) fprintf(f, " %d", i);
   fprintf(f, "\n");
@@ -1803,7 +1911,7 @@ REALIGN static void hk_native(void *ctx) {
       uint32_t b = read_buttons();
       klogf("stage4 menu btn=%x", b);
       menu_frame(b);
-      if (s_open) block_game();                  /* v15: lock game input while open */
+      if (s_open) block_game();
       ui_render();
       g_stage = 5; break;
     }
@@ -1811,14 +1919,16 @@ REALIGN static void hk_native(void *ctx) {
 
     if (!g_hook_live) {
       g_hook_live = 1;
-      klogf("LIVE v15 kind=%d calls=%u ui=%d cats=%d cmds=%d blk=%d",
-            g_hook_kind, hk_calls, ui_ready(), NCAT, g_cmd_n, g_blk_n);
+      klogf("LIVE v16 kind=%d calls=%u ui=%d cats=%d cmds=%d blk=%d model=%d anim=%d",
+            g_hook_kind, hk_calls, ui_ready(), NCAT, g_cmd_n, g_blk_n,
+            g_ok[N_SET_PLAYER_MODEL], g_ok[N_TASK_PLAY_ANIM]);
       notify(ui_ready() ? "CATALINA LIVE - R1+O" : "CATALINA LIVE - see last.log");
     }
     menu_frame(read_buttons());
-    if (s_open) block_game();                    /* v15: lock game input while open */
+    if (s_open) block_game();
     ui_render();
     patches_tick();
+    model_tick();
     if ((hk_ticks % 60) == 0) cmd_poll();
   } while (0);
   __atomic_store_n(&g_busy, 0, __ATOMIC_RELEASE);
@@ -1855,7 +1965,7 @@ static int init_all(void) {
 
   build_block_list();
   build_cmd_table();
-  klogf("init v15 base=%llx eu=%d ver=%s tid=%s",
+  klogf("init v16 base=%llx eu=%d ver=%s tid=%s",
         (unsigned long long)pi.base_address, is_eu, pi.version, pi.titleid);
   patches_init(pi.base_address, is_eu);
   dump_cmds();
