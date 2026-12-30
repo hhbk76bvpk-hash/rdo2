@@ -1,159 +1,181 @@
 #!/usr/bin/env bash
-# rdr2menu builder — toolchain = illusionyy (فيه libSceLibcInternal.a / libkernel.a / libSceSysmodule.a)
+# rdr2menu builder v4 — يبحث عن libSceLibcInternal.(so|a)
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
 NAME="rdr2menu"
-TC_URL="https://github.com/illusionyy/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.tar.gz"
-SDK_REPO="https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git"
-
 step(){ echo; echo "==> $*"; }
 die(){ echo; echo "❌ BUILD FAILED: $*"; exit 1; }
 trap 'echo; echo "❌ BUILD FAILED at line $LINENO: $BASH_COMMAND"' ERR
 
 step "[1/8] tools"
-for t in clang ld.lld llvm-ar git curl tar grep awk; do
+for t in clang ld.lld llvm-ar git curl tar find sort grep stat; do
   command -v "$t" >/dev/null 2>&1 || die "missing tool: $t"
 done
 clang --version | head -n1
 
 step "[2/8] source"
 SRC="source/$NAME.c"
-[ -f "$SRC" ] || die "missing source/$NAME.c"
+[ -f "$SRC" ] || die "missing $SRC"
 wc -l "$SRC"
 
-step "[3/8] toolchain tarball (illusionyy) — فلترة stubs"
+STUB_RE='libSceLibcInternal\.(so|a)'
+has_stubs(){
+  if [ -d "$1" ]; then
+    find "$1" -name 'libSceLibcInternal.*' -print -quit | grep -q .
+  else
+    tar -tzf "$1" 2>/dev/null | grep -Eq "$STUB_RE"
+  fi
+}
+
+step "[3/8] toolchain tarball"
 mkdir -p .tc
 TARBALL=".tc/toolchain.tar.gz"
-has_stubs(){
-  local list
-  list="$(tar -tzf "$1" 2>/dev/null || true)"
-  echo "$list" | grep -q 'libSceLibcInternal\.a' \
-  && echo "$list" | grep -q 'libkernel\.a' \
-  && echo "$list" | grep -q 'libSceSysmodule\.a' \
-  && echo "$list" | grep -q 'link\.x$'
-}
+URLS=(
+  "https://github.com/illusionyy/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.tar.gz"
+  "https://github.com/illusion0001/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.tar.gz"
+  "https://github.com/illusionyy/OpenOrbis-PS4-Toolchain/releases/download/0.0.1.560-66f503f/toolchain.tar.gz"
+)
+
 if [ -s "$TARBALL" ] && ! has_stubs "$TARBALL"; then
-  echo "cached tarball ناقص (ما فيه السّتب) → حذفه"
+  echo "cached tarball without libSceLibcInternal.(so|a) -> deleting"
   rm -f "$TARBALL"
 fi
-if [ ! -s "$TARBALL" ]; then
-  OK=0
-  for i in 1 2 3; do
-    echo "download attempt $i"
+
+got=0
+if [ -s "$TARBALL" ]; then got=1; echo "using cached tarball"; fi
+if [ "$got" -eq 0 ]; then
+  for u in "${URLS[@]}"; do
+    echo "GET $u"
     rm -f "$TARBALL"
-    if curl -L --fail --retry 3 --retry-delay 2 -o "$TARBALL" "$TC_URL"; then
-      if has_stubs "$TARBALL"; then OK=1; break; fi
-      echo "tarball downloaded لكن بدون stubs → رفض"
-    fi
-    rm -f "$TARBALL"; sleep 3
+    rc=0
+    curl -L --fail --retry 3 --retry-delay 2 --connect-timeout 20 -o "$TARBALL" "$u" || rc=$?
+    if [ "$rc" -ne 0 ]; then echo "  curl exit=$rc"; continue; fi
+    sz=$(stat -c%s "$TARBALL" 2>/dev/null || echo 0)
+    echo "  downloaded bytes=$sz"
+    if [ "$sz" -lt 20000000 ]; then echo "  too small -> reject"; continue; fi
+    if has_stubs "$TARBALL"; then echo "  OK: archive has libSceLibcInternal"; got=1; break; fi
+    echo "  archive has no libSceLibcInternal.(so|a) -> reject"
   done
-  [ "$OK" -eq 1 ] || die "toolchain download failed / missing libSceLibcInternal.a"
 fi
-ls -lh "$TARBALL"
-echo "--- stubs in tarball ---"
-tar -tzf "$TARBALL" | grep -E 'libSceLibcInternal\.a|libkernel\.a|libSceSysmodule\.a|/link\.x$' | head -n 10
+[ "$got" -eq 1 ] || die "no toolchain archive with libSceLibcInternal.so/.a"
 
-step "[4/8] extract + locate libs"
-rm -rf .tc/x && mkdir -p .tc/x
-tar -xzf "$TARBALL" -C .tc/x
-LINKX="$(find .tc/x -type f -name link.x | awk '{print length"\t"$0}' | sort -n | head -n1 | cut -f2-)"
-[ -n "$LINKX" ] || die "link.x not found in tarball"
-TC_SRC="$(dirname "$LINKX")"
-echo "link.x → $LINKX"
-rm -rf "$ROOT/OpenOrbis"
-mv "$TC_SRC" "$ROOT/OpenOrbis"
-rm -rf .tc/x
-export OO_PS4_TOOLCHAIN="$ROOT/OpenOrbis"
-TC="$OO_PS4_TOOLCHAIN"
-echo "OO_PS4_TOOLCHAIN=$TC"
+step "[4/8] extract + locate"
+if [ -f "$ROOT/OpenOrbis/link.x" ] && find "$ROOT/OpenOrbis" -name 'libSceLibcInternal.*' -print -quit | grep -q .; then
+  echo "using existing OpenOrbis/"
+else
+  rm -rf .tc/x && mkdir -p .tc/x
+  tar -xzf "$TARBALL" -C .tc/x
+  LINKX="$(find .tc/x -type f -name link.x | awk '{print length"\t"$0}' | sort -n | head -n1 | cut -f2-)"
+  [ -n "$LINKX" ] || die "link.x not found in tarball"
+  echo "link.x -> $LINKX"
+  rm -rf "$ROOT/OpenOrbis"
+  mv "$(dirname "$LINKX")" "$ROOT/OpenOrbis"
+  rm -rf .tc/x
+fi
+TC="$ROOT/OpenOrbis"
+export OO_PS4_TOOLCHAIN="$TC"
 
-[ -f "$TC/include/orbis/libkernel.h" ] || [ -f "$TC/include/libkernel.h" ] || die "libkernel.h missing in $TC/include"
-TC_INC="$TC/include"
-STUB="$(find "$TC" -name libSceLibcInternal.a | head -n1 | grep . || true)"
-[ -n "$STUB" ] || { echo "--- .a في التوولتشين ---"; find "$TC" -name '*.a' | head -n 60; die "libSceLibcInternal.a missing after extract"; }
+if [ -f "$TC/include/orbis/libkernel.h" ]; then
+  TC_INC="$TC/include"
+else
+  LK="$(find "$TC" -name libkernel.h | head -n1)"
+  [ -n "$LK" ] || die "orbis/libkernel.h not found in toolchain"
+  TC_INC="$(dirname "$(dirname "$LK")")"
+  echo "TC_INC computed from $LK"
+fi
+
+STUB="$(find "$TC" \( -name 'libSceLibcInternal.so' -o -name 'libSceLibcInternal.a' \) | head -n1)"
+[ -n "$STUB" ] || { echo "--- tree ---"; find "$TC" -maxdepth 3 | head -n 80; die "libSceLibcInternal.so/.a missing after extract"; }
 TC_LIB="$(dirname "$STUB")"
-echo "TC_LIB=$TC_LIB"
-ls "$TC_LIB" | grep -Ei 'libSce|libkernel' | head -n 20
-[ -f "$TC_LIB/libkernel.a" ] || die "libkernel.a missing in $TC_LIB"
-[ -f "$TC_LIB/libSceSysmodule.a" ] || die "libSceSysmodule.a missing in $TC_LIB"
 
-step "[5/8] GoldHEN Plugin SDK"
+echo "TC     = $TC"
+echo "TC_INC = $TC_INC"
+echo "TC_LIB = $TC_LIB"
+echo "--- stubs found ---"
+ls -lh "$TC_LIB" | grep -Ei 'libSceLibcInternal|libkernel\.|libSceSysmodule' || true
+
+[ -f "$TC/link.x" ] || die "link.x missing in $TC"
+[ -f "$TC_LIB/libkernel.so" ] || [ -f "$TC_LIB/libkernel.a" ] || die "libkernel.so/.a missing in $TC_LIB"
+
+step "[5/8] GoldHEN SDK"
 SDK="$ROOT/SDK"
 if [ ! -f "$SDK/include/Common.h" ] || [ ! -f "$SDK/crt/crtprx.c" ]; then
   rm -rf "$SDK"
-  git clone --depth=1 "$SDK_REPO" "$SDK" || die "SDK clone failed"
+  git clone --depth=1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git "$SDK" || die "SDK clone failed"
 fi
-[ -f "$SDK/include/Common.h" ] || die "SDK include/Common.h missing"
-[ -f "$SDK/crt/crtprx.c" ] || die "SDK crt/crtprx.c missing"
+export GOLDHEN_SDK="$SDK"
+if ! make -C "$SDK" PRINTF=1 DEBUGFLAGS=1 > sdk.log 2>&1; then
+  echo "SDK make failed -> manual build per file"
+  tail -n 20 sdk.log || true
+fi
+mkdir -p "$SDK/build"
 
-if ! ( make -C "$SDK" clean >/dev/null 2>&1 || true; make -C "$SDK" PRINTF=1 DEBUGFLAGS=1 > sdk.log 2>&1 ); then
-  echo "SDK make فشل → نكمبل سورس الـ SDK يدويًا"
-  tail -n 25 sdk.log || true
-  rm -rf "$SDK/build" && mkdir -p "$SDK/build"
-  clang -target x86_64-pc-linux-gnu -ffreestanding -nostdlib -fno-builtin -fPIC -c \
-    -isysroot "$TC" -isystem "$TC_INC" "$SDK/crt/crtprx.c" -o "$SDK/build/crtprx.o" \
-    || die "crtprx.c compile failed"
-  SDK_FLAGS=(--target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -DDEBUG=0 -D__USE_PRINTF__
-             -isysroot "$TC" -isystem "$TC_INC" -I"$SDK/include" -w)
-  for f in "$SDK"/source/*.c; do
-    echo "  SDK CC $(basename "$f")"
-    clang "${SDK_FLAGS[@]}" "$f" -o "$SDK/build/$(basename "${f%.c}").o" || die "SDK compile failed: $f"
-  done
-fi
 CRT="$SDK/build/crtprx.o"
-[ -s "$CRT" ] || die "crtprx.o missing after SDK build"
-echo "--- SDK objects ---"
-ls -l "$SDK/build"/*.o | head -n 15
+if [ ! -s "$CRT" ]; then
+  clang -target x86_64-pc-linux-gnu -ffreestanding -nostdlib -fno-builtin -fPIC \
+    -isysroot "$TC" -isystem "$TC_INC" -c "$SDK/crt/crtprx.c" -o "$CRT" \
+    || die "crtprx.c compile failed"
+fi
+
+SDK_OBJS=()
+for f in "$SDK"/source/*.c; do
+  base="$(basename "${f%.c}")"
+  o="$SDK/build/$base.o"
+  if [ ! -s "$o" ]; then
+    echo "  SDK CC $base.c"
+    clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -DDEBUG=0 -D__USE_PRINTF__ \
+      -isysroot "$TC" -isystem "$TC_INC" -I"$SDK/include" -w "$f" -o "$o" \
+      || die "SDK compile failed: $f"
+  fi
+  SDK_OBJS+=("$o")
+done
+[ -s "$CRT" ] || die "crtprx.o missing"
+[ "${#SDK_OBJS[@]}" -gt 0 ] || die "no SDK objects"
+echo "--- SDK objs ---"
+ls -lh "$CRT" "${SDK_OBJS[@]}" | head -n 20
 
 step "[6/8] compile $NAME"
 rm -rf build && mkdir -p build bin
-PS4CFLAGS=(--target=x86_64-pc-freebsd12-elf -fPIC -O2 -funwind-tables -c
+CFLAGS=(--target=x86_64-pc-freebsd12-elf -fPIC -O2 -funwind-tables -c
   -DDEBUG=0 -D__USE_PRINTF__
   -isysroot "$TC" -isystem "$TC_INC" -I"$SDK/include" -Isource
-  -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable
-  -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration)
+  -Wall -Wno-unknown-warning-option
+  -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable
+  -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-incompatible-function-pointer-types
+  -Wno-implicit-function-declaration -Wno-format)
 set +e
-clang "${PS4CFLAGS[@]}" -o "build/$NAME.o" "$SRC" > compile.log 2>&1
+clang "${CFLAGS[@]}" -o "build/$NAME.o" "$SRC" > compile.log 2>&1
 RC=$?
 set -e
 if [ "$RC" -ne 0 ]; then
-  echo "----- clang output -----"
-  cat compile.log
-  echo "------------------------"
+  echo "----- clang output -----"; cat compile.log; echo "------------------------"
   die "compile error"
 fi
 ls -l "build/$NAME.o"
 
 step "[7/8] link"
-SDK_OBJS=()
-while IFS= read -r o; do
-  [ -n "$o" ] && SDK_OBJS+=("$o")
-done < <(find "$SDK/build" -maxdepth 1 -name '*.o' | sort)
-[ "${#SDK_OBJS[@]}" -gt 0 ] || die "no SDK .o found"
 : > link.log
 try_link(){
   echo "try: $*" >> link.log
   ld.lld -m elf_x86_64 -pie --script "$TC/link.x" -e _init --eh-frame-hdr \
-    -L"$TC_LIB" -L"$TC" "$CRT" "build/$NAME.o" "${SDK_OBJS[@]}" "$@" \
+    -L"$TC_LIB" -L"$SDK" \
+    "$CRT" "build/$NAME.o" "$@" \
     -o "bin/$NAME.elf" >> link.log 2>&1
 }
-
 LINKED=0
-if try_link -lSceLibcInternal -lkernel -lSceSysmodule; then LINKED=1; echo "link ok: SceLibcInternal + kernel + SceSysmodule";
-elif try_link -lSceLibcInternal -lSceSysmodule -lkernel; then LINKED=1; echo "link ok: reordered";
-elif try_link -lSceLibcInternal -lkernel -lSceSysmodule -lc; then LINKED=1; echo "link ok: +libc";
-elif try_link -lSceLibcInternal -lSceSysmodule -lkernel -lc; then LINKED=1; echo "link ok: reordered +libc";
-else
-  ARCHIVES=()
-  while IFS= read -r a; do [ -n "$a" ] && ARCHIVES+=("$a"); done < <(find "$TC_LIB" -maxdepth 1 -name '*.a' | sort)
-  if try_link --start-group "${ARCHIVES[@]}" --end-group; then LINKED=1; echo "link ok: all archives"; fi
+if try_link "${SDK_OBJS[@]}" -lSceLibcInternal -lkernel -lSceSysmodule; then
+  LINKED=1; echo "link ok: SceLibcInternal + kernel + SceSysmodule"
+elif try_link "${SDK_OBJS[@]}" -lSceLibcInternal -lkernel; then
+  LINKED=1; echo "link ok: SceLibcInternal + kernel"
+elif try_link "${SDK_OBJS[@]}" -lSceLibcInternal -lkernel -lSceSysmodule -lc; then
+  LINKED=1; echo "link ok: + libc"
+elif [ -s "$SDK/libGoldHEN_Hook.a" ] && try_link "$SDK/libGoldHEN_Hook.a" -lSceLibcInternal -lkernel -lSceSysmodule; then
+  LINKED=1; echo "link ok: via libGoldHEN_Hook.a"
 fi
 if [ "$LINKED" -ne 1 ]; then
-  echo "----- link.log -----"
-  cat link.log
-  echo "--------------------"
+  echo "--- link.log ---"; tail -n 40 link.log; echo "---------------"
   die "link error"
 fi
 ls -lh "bin/$NAME.elf"
