@@ -1,6 +1,6 @@
-/* rdr2menu — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
-   build = cowboy-menu recipe (real PS4 libs, no stubs, no libScePad)
-   R1+O menu · FTP: /data/RDR2Menu/cmd.txt · /data/RDR2Menu/cmds.txt */
+/* rdr2menu v7 — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
+   hook = WAIT (fallback: GET_PLAYER_PED) · R1+O or UP+DOWN = menu
+   log: /data/RDR2Menu/last.log · cmds: /data/RDR2Menu/cmds.txt */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -28,11 +28,22 @@
 #define DIR_CFG "/data/RDR2Menu"
 #define F_CMD   DIR_CFG "/cmd.txt"
 #define F_LIST  DIR_CFG "/cmds.txt"
+#define F_LOG   DIR_CFG "/last.log"
 
 attr_public const char *g_pluginName    = "rdr2menu";
-attr_public const char *g_pluginDesc    = "RDR2 - 61 cmds + online pickups + xp/rank/gold";
+attr_public const char *g_pluginDesc    = "RDR2 - 61 cmds + online pickups + xp/rank/gold (v7)";
 attr_public const char *g_pluginAuth    = "Unrestricted";
-attr_public uint32_t    g_pluginVersion = 0x00060100;
+attr_public uint32_t    g_pluginVersion = 0x00070000u;
+
+/* ---------- log: klog + file (the file survives a crash) ---------- */
+static void klogf(const char *fmt, ...) {
+  char b[224];
+  va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+  printf("[rdr2menu] %s\n", b);
+  fflush(stdout);
+  FILE *f = fopen(F_LOG, "a");
+  if (f) { fprintf(f, "%s\n", b); fclose(f); }
+}
 
 /* ---------- online prototypes ---------- */
 void        ol_init(uint64_t base, int is_eu);
@@ -44,6 +55,8 @@ void ol_loot(void); void ol_money1(void); void ol_money_step(void);
 void ol_deer(void); void ol_bear(void); void ol_cougar(void); void ol_elk(void);
 void ol_kill_all(void); void ol_clear(void);
 void ol_xp_big(void); void ol_rank_add(void); void ol_gold_stat(void);
+static void ol_scan_chunk(uint64_t base, uint64_t off, const uint8_t *buf, uint32_t len);
+static int  ol_found(void);
 
 /* ---------- state ---------- */
 typedef struct {
@@ -90,7 +103,7 @@ enum {
   N_SET_PED_DAMAGE_CLEANLINESS, N_IS_META_PED_USING_COMPONENT, N_REMOVE_TAG_FROM_META_PED,
   N_UPDATE_PED_VARIATION, N_SET_ACTIVE_META_PED_COMPONENTS_UPDATED,
   N_IS_CONTROL_PRESSED, N_IS_DISABLED_CONTROL_JUST_PRESSED, N_DISABLE_CONTROL_ACTION,
-  N_SET_INPUT_EXCLUSIVE, N_COUNT
+  N_SET_INPUT_EXCLUSIVE, N_WAIT, N_COUNT
 };
 
 typedef struct { uint64_t hash; uint32_t eu; } Nat;
@@ -177,12 +190,18 @@ static const Nat g_tab[N_COUNT] = {
   [N_IS_DISABLED_CONTROL_JUST_PRESSED] = { 0x91AEF906BCA88877ULL, 0x2040a50 },
   [N_DISABLE_CONTROL_ACTION]           = { 0xFE99B66D079CF6BCULL, 0x20418a0 },
   [N_SET_INPUT_EXCLUSIVE]              = { 0xEDE476E5EE29EDB1ULL, 0x20416b0 },
+  [N_WAIT]                             = { 0x4EDE34FBADD967A6ULL, 0 },
 };
 
 static uint64_t g_addr[N_COUNT];
 static uint64_t g_base = 0;
 static int      g_eu = 0, g_resolved = 0;
 static uint8_t  s_scan[1 << 18];
+
+/* native context layout: calibrated from the live ctx the game passes to the hook */
+static uint32_t g_off_argc = 8, g_off_args = 0x10;
+static int      g_layout = 1, g_tpl_ok = 0, g_cal_tried = 0;
+static uint8_t  g_ctx_tpl[0x40];
 
 static int rd(uint64_t addr, void *buf, uint32_t len) {
   struct proc_rw rw; memset(&rw, 0, sizeof rw);
@@ -196,12 +215,17 @@ static int slot_of(uint64_t h) {
 static inline uint64_t F(float f) { union { float f; uint32_t u; } x; x.f = f; return (uint64_t)x.u; }
 
 static uint64_t call_nat(int id, const uint64_t *a, uint32_t n) {
-  uint64_t ret = 0, buf[16];
+  uint64_t ret = 0, buf[16], ctx[8];
   if (id < 0 || id >= N_COUNT || !g_addr[id]) return 0;
   memset(buf, 0, sizeof buf);
   for (uint32_t i = 0; i < n && i < 16; i++) buf[i] = a[i];
-  NativeCtx ctx; ctx.ret = &ret; ctx.argc = n; ctx.pad = 0; ctx.args = buf;
-  ((native_fn)(uintptr_t)g_addr[id])(&ctx);
+  if (g_tpl_ok) memcpy(ctx, g_ctx_tpl, sizeof ctx);
+  else          memset(ctx, 0, sizeof ctx);
+  *(uint64_t *)((uint8_t *)ctx + 0)                = (uint64_t)(uintptr_t)&ret;
+  *(uint32_t *)((uint8_t *)ctx + g_off_argc)       = n;
+  *(uint32_t *)((uint8_t *)ctx + g_off_argc + 4)   = 0;
+  *(uint64_t *)((uint8_t *)ctx + g_off_args)       = (uint64_t)(uintptr_t)buf;
+  ((native_fn)(uintptr_t)g_addr[id])((NativeCtx *)(void *)ctx);
   return ret;
 }
 static inline uint64_t n0(int id) { return call_nat(id, 0, 0); }
@@ -209,8 +233,34 @@ static inline uint64_t n1(int id, uint64_t a) { uint64_t s[1] = { a }; return ca
 static inline uint64_t n2(int id, uint64_t a, uint64_t b) { uint64_t s[2] = { a, b }; return call_nat(id, s, 2); }
 static inline uint64_t n3(int id, uint64_t a, uint64_t b, uint64_t c) { uint64_t s[3] = { a, b, c }; return call_nat(id, s, 3); }
 
+static int ptr_ok(uint64_t p) {
+  uint64_t v = 0;
+  if (p < 0x10000ULL || p >= 0x0000800000000000ULL || (p & 7u)) return 0;
+  if (rd(p, &v, 8) != 0) return 0;
+  return v <= 0x1000000ULL;
+}
+static void ctx_calibrate(void *live) {
+  uint32_t u[8]; memset(u, 0, sizeof u);
+  if (rd((uint64_t)(uintptr_t)live, u, 0x20) != 0) { klogf("ctx read failed - default layout"); return; }
+  uint64_t p8  = ((uint64_t)u[3] << 32) | (uint64_t)u[2];
+  uint64_t p10 = ((uint64_t)u[5] << 32) | (uint64_t)u[4];
+  int l = 0;
+  if (u[2] <= 16 && ptr_ok(p10))      l = 1;
+  else if (u[4] <= 16 && ptr_ok(p8))  l = 2;
+  else if (ptr_ok(p10))               l = 1;
+  else if (ptr_ok(p8))                l = 2;
+  if (l == 1)      { g_off_argc = 8;    g_off_args = 0x10; }
+  else if (l == 2) { g_off_argc = 0x10; g_off_args = 8;    }
+  g_layout = l;
+  memset(g_ctx_tpl, 0, sizeof g_ctx_tpl);
+  if (rd((uint64_t)(uintptr_t)live, g_ctx_tpl, sizeof g_ctx_tpl) == 0) g_tpl_ok = 1;
+  klogf("ctx layout=%d argc@%u args@%u p8=%llx p10=%llx tpl=%d",
+        l, g_off_argc, g_off_args, (unsigned long long)p8, (unsigned long long)p10, g_tpl_ok);
+}
+
 void patches_init(uint64_t base, int is_eu) {
   g_base = base; g_eu = is_eu; memset(g_addr, 0, sizeof g_addr); g_resolved = 0;
+  ol_init(base, is_eu);
   const uint64_t total = 0x2800000ULL; uint64_t off = 0;
   while (off < total) {
     uint32_t len = (uint32_t)((total - off > sizeof s_scan) ? sizeof s_scan : total - off);
@@ -218,24 +268,23 @@ void patches_init(uint64_t base, int is_eu) {
       for (uint32_t i = 0; i + 40 < len; i++) {
         if (s_scan[i] != 0x48 || s_scan[i + 1] != 0xB9) continue;
         uint64_t h; memcpy(&h, s_scan + i + 2, 8);
-        int k = slot_of(h); if (k < 0 || g_addr[k]) continue;
-        for (uint32_t j = i + 10; j + 7 <= i + 34 && j + 7 < len; j++) {
-          if (!((s_scan[j] == 0x48 || s_scan[j] == 0x4C) && s_scan[j + 1] == 0x8D &&
-                (s_scan[j + 2] & 0xC7) == 0x05)) continue;
-          int32_t d; memcpy(&d, s_scan + j + 3, 4);
-          uint64_t tgt = g_base + off + j + 7 + (int64_t)d;
-          if (tgt >= g_base && tgt < g_base + total + 0x100000) { g_addr[k] = tgt; g_resolved++; break; }
+        int k = slot_of(h);
+        if (k >= 0 && !g_addr[k]) {
+          for (uint32_t j = i + 10; j + 7 <= i + 34 && j + 7 < len; j++) {
+            if (!((s_scan[j] == 0x48 || s_scan[j] == 0x4C) && s_scan[j + 1] == 0x8D &&
+                  (s_scan[j + 2] & 0xC7) == 0x05)) continue;
+            int32_t d; memcpy(&d, s_scan + j + 3, 4);
+            uint64_t tgt = g_base + off + j + 7 + (int64_t)d;
+            if (tgt >= g_base && tgt < g_base + total + 0x1000000ULL) { g_addr[k] = tgt; g_resolved++; break; }
+          }
         }
       }
+      ol_scan_chunk(base, off, s_scan, len);
     }
     if (len <= 40) break;
     off += len - 40;
   }
-  if (g_eu && g_resolved < N_COUNT)
-    for (int i = 0; i < N_COUNT; i++)
-      if (!g_addr[i] && g_tab[i].eu) { g_addr[i] = g_base + g_tab[i].eu; g_resolved++; }
-
-  ol_init(g_base, g_eu);
+  klogf("scan natives=%d/%d online=%d/%d", g_resolved, N_COUNT, ol_found(), 14);
 }
 int patches_found(void) { return g_resolved; }
 int patches_total(void) { return N_COUNT; }
@@ -272,6 +321,7 @@ static const uint32_t WEATHER_HASHES[] = {
   0x7C1C4A13u,0x75A9E268u,0xEFB6EFF6u,0x23FB812Bu,0x27EA2814u,0xD61BDE01u,0x5974E8E5u,0xB17F6111u
 };
 static const int MONEY_D[] = { 100, 1000, 10000, 100000, 1000000 };
+static const char Z_ALL[] = "ALL";
 
 static void act_heal(void) {
   int ped = cur_ped(), pl = cur_player(); if (!ped) return;
@@ -284,7 +334,7 @@ static void act_heal(void) {
 static void act_clean(void) {
   int ped = cur_ped(); if (!ped) return;
   n1(N_CLEAR_PED_ENV_DIRT, (uint32_t)ped);
-  n3(N_CLEAR_PED_DAMAGE_DECAL_BY_ZONE, (uint32_t)ped, 10, (uint64_t)(uintptr_t)"ALL");
+  n3(N_CLEAR_PED_DAMAGE_DECAL_BY_ZONE, (uint32_t)ped, 10, (uint64_t)(uintptr_t)Z_ALL);
   n1(N_CLEAR_PED_BLOOD_DAMAGE, (uint32_t)ped);
   n2(N_CLEAR_PED_BLOOD_DAMAGE_FACIAL, (uint32_t)ped, 0);
   for (uint32_t z = 0; z < 10; z++) n2(N_CLEAR_PED_BLOOD_DAMAGE_BY_ZONE, (uint32_t)ped, z);
@@ -402,7 +452,7 @@ static int *global_slot(int index) {
   if (!g_eu || !g_base || index < 0) return 0;
   uint32_t blk = (uint32_t)index >> 18;
   if (blk >= 64) return 0;
-  struct proc_rw rw; uint8_t lb = 0; uint64_t data = 0; int probe = 0;
+  struct proc_rw rw; uint8_t lb = 0; uint64_t data = 0; uint32_t probe = 0;
   memset(&rw, 0, sizeof rw);
   rw.address = g_base + 0x940F9B8ULL + blk; rw.data = &lb; rw.length = 1;
   if (sys_sdk_proc_rw(&rw) != 0 || !lb) return 0;
@@ -444,7 +494,8 @@ static int s_god_player = -1, s_deadeye_player = -1;
 static void set_god(int ped, int on) {
   n2(N_SET_ENTITY_INVINCIBLE, (uint32_t)ped, on);
   n2(N_SET_ENTITY_CAN_BE_DAMAGED, (uint32_t)ped, !on);
-  n3(N_SET_ENTITY_PROOFS, (uint32_t)ped, on ? 0xFFFFFFFFu : 0, on);
+  call_nat(N_SET_ENTITY_PROOFS, (uint64_t[]){ (uint32_t)ped, on ? 1u : 0u, on ? 1u : 0u, on ? 1u : 0u,
+    on ? 1u : 0u, on ? 1u : 0u, on ? 1u : 0u, on ? 1u : 0u, on ? 1u : 0u }, 9);
 }
 static void prot_apply(Prot *st, int ped, int god, int stam) {
   if (!ent_exists(ped)) ped = 0;
@@ -526,7 +577,7 @@ void patches_tick(void) {
   if (g_ps.ignore) n2(N_SET_EVERYONE_IGNORE_PLAYER, (uint32_t)player, 1);
   else if (prev.ignore) n2(N_SET_EVERYONE_IGNORE_PLAYER, (uint32_t)player, 0);
 
-  { /* infinite ammo: apply on toggle / ped change only (was 80 natives every frame) */
+  { /* infinite ammo: apply on toggle / ped change only */
     static int ammo_ped = 0;
     if (g_ps.inf_ammo != prev.inf_ammo || (g_ps.inf_ammo && ped && ped != ammo_ped)) {
       int target = ped ? ped : ammo_ped;
@@ -692,13 +743,17 @@ const char *patches_msg(void) { return p_msg; }
 static inline uint64_t FB(float f) { union { float f; uint32_t u; } x; x.f = f; return (uint64_t)x.u; }
 
 static uint64_t ocall(int id, const uint64_t *a, uint32_t n) {
-  uint64_t ret = 0, buf[16];
-  OlCtx c;
+  uint64_t ret = 0, buf[16], ctx[8];
   if (id < 0 || id >= OL_COUNT || !ol_addr[id]) return 0;
   memset(buf, 0, sizeof buf);
   for (uint32_t i = 0; i < n && i < 16; i++) buf[i] = a[i];
-  c.ret = &ret; c.argc = n; c.pad = 0; c.args = buf;
-  ((ol_fn)(uintptr_t)ol_addr[id])(&c);
+  if (g_tpl_ok) memcpy(ctx, g_ctx_tpl, sizeof ctx);
+  else          memset(ctx, 0, sizeof ctx);
+  *(uint64_t *)((uint8_t *)ctx + 0)              = (uint64_t)(uintptr_t)&ret;
+  *(uint32_t *)((uint8_t *)ctx + g_off_argc)     = n;
+  *(uint32_t *)((uint8_t *)ctx + g_off_argc + 4) = 0;
+  *(uint64_t *)((uint8_t *)ctx + g_off_args)     = (uint64_t)(uintptr_t)buf;
+  ((ol_fn)(uintptr_t)ol_addr[id])((OlCtx *)(void *)ctx);
   return ret;
 }
 static uint64_t o0(int id) { return ocall(id, 0, 0); }
@@ -722,31 +777,52 @@ static int get_pos(void) {
   return (PX != 0.f || PY != 0.f || PZ != 0.f);
 }
 
+/* ---------- non-blocking model spawn queue (no usleep inside hook) ---------- */
+typedef struct { uint32_t model; float dx, dy; int age; } PendSpawn;
+static PendSpawn s_pend[8];
+static int s_pend_n = 0;
+
+static void pend_add(uint32_t model, float dx, float dy) {
+  if (s_pend_n >= 8) return;
+  s_pend[s_pend_n].model = model; s_pend[s_pend_n].dx = dx; s_pend[s_pend_n].dy = dy;
+  s_pend[s_pend_n].age = 0; s_pend_n++;
+}
+static void pend_tick(void) {
+  if (!s_pend_n) return;
+  if (!ol_base || !ol_addr[OL_CREATE_PED] || !ol_addr[OL_HAS_MODEL_LOADED]) return;
+  int n = 0;
+  for (int i = 0; i < s_pend_n; i++) {
+    PendSpawn p = s_pend[i];
+    if (p.age == 0) o1(OL_REQUEST_MODEL, p.model);
+    p.age++;
+    if ((int)o1(OL_HAS_MODEL_LOADED, p.model)) {
+      if (get_pos()) {
+        uint64_t a[9] = { p.model, FB(PX + p.dx), FB(PY + p.dy), FB(PZ), FB(0.0f), 0, 1, 0, 0 };
+        int ped = (int)ocall(OL_CREATE_PED, a, 9);
+        if (ped) {
+          uint64_t m[3] = { (uint32_t)ped, 1, 1 };
+          ocall(OL_SET_ENTITY_AS_MISSION, m, 3);
+          if (ol_peds_n < 48) ol_peds[ol_peds_n++] = ped;
+        }
+        continue;
+      }
+    }
+    if (p.age < 240) s_pend[n++] = p;
+  }
+  s_pend_n = n;
+}
+
 static int spawn_pickup(uint32_t hash, float dx, float dy, int amount) {
   if (!get_pos()) return 0;
   uint64_t a[11] = { hash, FB(PX + dx), FB(PY + dy), FB(PZ), 0,
                      (uint64_t)(uint32_t)amount, 0, 1, 0, 0, 0 };
   int h = (int)ocall(OL_CREATE_AMBIENT_PICKUP, a, 11);
   if (!h) {
-    uint64_t b[11] = { hash, FB(PX + dx), FB(PY + dy), FB(PZ), 0, 0, 0, 0, 0, 0, 0 };
-    h = (int)ocall(OL_CREATE_PICKUP, b, 11);
+    uint64_t b[10] = { hash, FB(PX + dx), FB(PY + dy), FB(PZ), 0, 0, 0, 0, 0, 0 };
+    h = (int)ocall(OL_CREATE_PICKUP, b, 10);
   }
   if (h && ol_objs_n < 96) ol_objs[ol_objs_n++] = h;
   return h;
-}
-
-static int spawn_ped_at(uint32_t model, float dx, float dy) {
-  if (!get_pos() || !ol_addr[OL_CREATE_PED] || !ol_addr[OL_HAS_MODEL_LOADED]) return 0;
-  o1(OL_REQUEST_MODEL, model);
-  for (int i = 0; i < 12 && !(int)o1(OL_HAS_MODEL_LOADED, model); i++) usleep(2500);
-  if (!(int)o1(OL_HAS_MODEL_LOADED, model)) return 0;   /* model not ready: skip, next trigger retries */
-  uint64_t a[9] = { model, FB(PX + dx), FB(PY + dy), FB(PZ), FB(0.0f), 0, 1, 0, 0 };
-  int ped = (int)ocall(OL_CREATE_PED, a, 9);
-  if (!ped) return 0;
-  uint64_t m[3] = { (uint32_t)ped, 1, 1 };
-  ocall(OL_SET_ENTITY_AS_MISSION, m, 3);
-  if (ol_peds_n < 48) ol_peds[ol_peds_n++] = ped;
-  return ped;
 }
 
 static void kill_peds_quiet(void) {
@@ -777,12 +853,12 @@ void ol_money_step(void) {
   snprintf(o_msg, sizeof o_msg, "Money step -> $%d", MONEY_STEPS[ol_step]);
 }
 void ol_deer(void) {
-  for (int i = 0; i < 5; i++) spawn_ped_at(PED_DEER, RING[(i * 3) & 15][0] * 3.0f, RING[(i * 3) & 15][1] * 3.0f);
-  ol_say("5 deer spawned");
+  for (int i = 0; i < 5; i++) pend_add(PED_DEER, RING[(i * 3) & 15][0] * 3.0f, RING[(i * 3) & 15][1] * 3.0f);
+  ol_say("5 deer queued");
 }
-void ol_bear(void)   { spawn_ped_at(PED_BEAR,   3.0f, 0.0f); ol_say("Bear spawned"); }
-void ol_cougar(void) { spawn_ped_at(PED_COUGAR, 3.0f, 0.0f); ol_say("Cougar spawned"); }
-void ol_elk(void)    { spawn_ped_at(PED_ELK, 3.0f, 0.0f); spawn_ped_at(PED_MOOSE, -3.0f, 0.0f); ol_say("Elk + Moose"); }
+void ol_bear(void)   { pend_add(PED_BEAR,   3.0f, 0.0f); ol_say("Bear queued"); }
+void ol_cougar(void) { pend_add(PED_COUGAR, 3.0f, 0.0f); ol_say("Cougar queued"); }
+void ol_elk(void)    { pend_add(PED_ELK, 3.0f, 0.0f); pend_add(PED_MOOSE, -3.0f, 0.0f); ol_say("Elk + Moose queued"); }
 void ol_kill_all(void) { kill_peds_quiet(); ol_say("Killed spawned animals"); }
 void ol_clear(void) {
   for (int i = 0; i < ol_peds_n; i++)
@@ -792,7 +868,7 @@ void ol_clear(void) {
   for (int i = 0; i < ol_objs_n; i++)
     if (ol_objs[i]) { uint64_t h = (uint32_t)ol_objs[i]; uint64_t a[1] = { (uint64_t)(uintptr_t)&h };
                      ocall(OL_DELETE_OBJECT, a, 1); }
-  ol_objs_n = 0;
+  ol_objs_n = 0; s_pend_n = 0;
   ol_say("Cleared spawned");
 }
 
@@ -820,11 +896,12 @@ void ol_tick(void) {
   }
   if (ol_xpstat_on && (f % 20) == 0) stat_add(ST_XP, 500);
   if (ol_xploop_on && (f % 45) == 0) { kill_peds_quiet(); ol_peds_n = 0; }
-  if (ol_xploop_on && (f % 15) == 0) {          /* one deer at a time = no frame freeze */
+  if (ol_xploop_on && (f % 20) == 0 && s_pend_n < 4) {
     static int xi = 0;
-    spawn_ped_at(PED_DEER, RING[(xi * 5) & 15][0] * 2.6f, RING[(xi * 5) & 15][1] * 2.6f);
+    pend_add(PED_DEER, RING[(xi * 5) & 15][0] * 2.6f, RING[(xi * 5) & 15][1] * 2.6f);
     xi = (xi + 1) % 3;
   }
+  pend_tick();
 }
 
 int ol_cmd(const char *line) {
@@ -852,40 +929,34 @@ int ol_cmd(const char *line) {
   return 0;
 }
 
-static uint8_t s_buf[1 << 18];
+/* single-pass online scan (called from patches_init) */
+static void ol_scan_chunk(uint64_t base, uint64_t off, const uint8_t *buf, uint32_t len) {
+  for (uint32_t i = 0; i + 40 < len; i++) {
+    if (buf[i] != 0x48 || buf[i + 1] != 0xB9) continue;
+    uint64_t h; memcpy(&h, buf + i + 2, 8);
+    int k = -1;
+    for (int j = 0; j < OL_COUNT; j++) if (OL_HASH[j] == h) { k = j; break; }
+    if (k < 0 || ol_addr[k]) continue;
+    for (uint32_t j = i + 10; j + 7 <= i + 34 && j + 7 < len; j++) {
+      if (!((buf[j] == 0x48 || buf[j] == 0x4C) && buf[j + 1] == 0x8D && (buf[j + 2] & 0xC7) == 0x05)) continue;
+      int32_t d; memcpy(&d, buf + j + 3, 4);
+      uint64_t tgt = base + off + j + 7 + (int64_t)d;
+      if (tgt >= base && tgt < base + 0x2800000ULL + 0x1000000ULL) { ol_addr[k] = tgt; break; }
+    }
+  }
+}
+static int ol_found(void) {
+  int n = 0;
+  for (int i = 0; i < OL_COUNT; i++) if (ol_addr[i]) n++;
+  return n;
+}
 void ol_init(uint64_t base, int is_eu) {
   (void)is_eu;
   ol_base = base;
   memset(ol_addr, 0, sizeof ol_addr);
-  if (!base) return;
-  const uint64_t total = 0x2800000ULL;
-  uint64_t off = 0;
-  while (off < total) {
-    uint32_t len = (uint32_t)((total - off > sizeof s_buf) ? sizeof s_buf : total - off);
-    struct proc_rw rw; memset(&rw, 0, sizeof rw);
-    rw.address = base + off; rw.data = s_buf; rw.length = len; rw.write_flags = 0;
-    if (sys_sdk_proc_rw(&rw) == 0) {
-      for (uint32_t i = 0; i + 40 < len; i++) {
-        if (s_buf[i] != 0x48 || s_buf[i + 1] != 0xB9) continue;
-        uint64_t h; memcpy(&h, s_buf + i + 2, 8);
-        int k = -1;
-        for (int j = 0; j < OL_COUNT; j++) if (OL_HASH[j] == h) { k = j; break; }
-        if (k < 0 || ol_addr[k]) continue;
-        for (uint32_t j = i + 10; j + 7 <= i + 34 && j + 7 < len; j++) {
-          if (!((s_buf[j] == 0x48 || s_buf[j] == 0x4C) && s_buf[j + 1] == 0x8D &&
-                (s_buf[j + 2] & 0xC7) == 0x05)) continue;
-          int32_t d; memcpy(&d, s_buf + j + 3, 4);
-          uint64_t tgt = base + off + j + 7 + (int64_t)d;
-          if (tgt >= base && tgt < base + total + 0x100000) { ol_addr[k] = tgt; break; }
-        }
-      }
-    }
-    if (len <= 40) break;
-    off += len - 40;
-  }
 }
 
-/* ---------- command table (static, no macros) ---------- */
+/* ---------- command table ---------- */
 static void build_cmd_table(void) {
   static const PatchCmd t[] = {
     { "God Mode",               0, &g_ps.god,            0 },
@@ -959,7 +1030,7 @@ static void build_cmd_table(void) {
 
 void patches_activate(int i) {
   if (i < 0 || i >= g_cmd_n) return;
-  printf("[rdr2menu] run %d %s\n", i, g_cmd[i].name ? g_cmd[i].name : "?");
+  klogf("run %d %s", i, g_cmd[i].name ? g_cmd[i].name : "?");
   if (g_cmd[i].kind == 0) { if (g_cmd[i].flag) *g_cmd[i].flag = !*g_cmd[i].flag; }
   else if (g_cmd[i].run) g_cmd[i].run();
 }
@@ -987,7 +1058,7 @@ int patches_cmd(const char *line) {
   if (!strncmp(b, "run ", 4)) {
     const char *q = b + 4;
     for (int i = 0; i < g_cmd_n; i++)
-      if (strstr(g_cmd[i].name, q)) { patches_activate(i); snprintf(p_msg, sizeof p_msg, "run: %s", g_cmd[i].name); return 1; }
+      if (g_cmd[i].name && strstr(g_cmd[i].name, q)) { patches_activate(i); snprintf(p_msg, sizeof p_msg, "run: %s", g_cmd[i].name); return 1; }
     snprintf(p_msg, sizeof p_msg, "not found: %s", q); return 1;
   }
   if (ol_cmd(b)) { snprintf(p_msg, sizeof p_msg, "%s", ol_msg()); return 1; }
@@ -1003,7 +1074,7 @@ static void notify(const char *fmt, ...) {
   sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
 }
 
-/* ---------- buttons: in-game controls only (same style as cowboy ui.c) ---------- */
+/* ---------- buttons ---------- */
 #define B_UP     0x0010u
 #define B_RIGHT  0x0020u
 #define B_DOWN   0x0040u
@@ -1015,13 +1086,14 @@ static void notify(const char *fmt, ...) {
 
 static uint32_t read_buttons(void) {
   uint32_t b = 0;
-  if (patches_ctrl_p(0x17BEC168u)) b |= B_R1;      /* R1 */
-  if (patches_ctrl_p(0x156F7119u)) b |= B_CIRCLE;  /* O  */
+  if (patches_ctrl_p(0x17BEC168u)) b |= B_R1;
+  if (patches_ctrl_p(0x156F7119u)) b |= B_CIRCLE;
   if (patches_ctrl_p(0x6319DB71u)) b |= B_UP;
   if (patches_ctrl_p(0x05CA7C52u)) b |= B_DOWN;
   if (patches_ctrl_p(0xA65EBAB4u)) b |= B_LEFT;
   if (patches_ctrl_p(0xDEB34313u)) b |= B_RIGHT;
-  if (patches_ctrl_p(0xC7B5340Au)) b |= B_CROSS;   /* X  */
+  if (patches_ctrl_p(0xC7B5340Au)) b |= B_CROSS;
+  if (patches_ctrl_p(0xCEFD9220u)) b |= B_CROSS;   /* ACCEPT (second X/accept hash) */
   return b;
 }
 
@@ -1030,7 +1102,9 @@ static int s_open = 0, s_sel = 0, s_combo = 0;
 static uint32_t s_prev = 0;
 
 static void say_sel(void) {
-  notify("%d/%d > %s", s_sel + 1, g_cmd_n, g_cmd[s_sel].name);
+  if (g_cmd_n <= 0) return;
+  if (s_sel < 0 || s_sel >= g_cmd_n) s_sel = 0;
+  notify("%d/%d > %s", s_sel + 1, g_cmd_n, g_cmd[s_sel].name ? g_cmd[s_sel].name : "?");
 }
 
 static void menu_frame(uint32_t b) {
@@ -1038,10 +1112,13 @@ static void menu_frame(uint32_t b) {
   uint32_t jp = b & ~s_prev;
   s_prev = b;
 
-  int combo = ((b & (B_R1 | B_CIRCLE)) == (B_R1 | B_CIRCLE));
+  int combo = ((b & (B_R1 | B_CIRCLE)) == (B_R1 | B_CIRCLE)) ||
+              ((b & (B_UP | B_DOWN)) == (B_UP | B_DOWN));
   if (combo && !s_combo) {
-    s_open = !s_open; s_combo = 1;
-    if (s_open) say_sel(); else notify("MENU OFF");
+    s_combo = 1;
+    s_open = !s_open;
+    if (s_open) { if (s_sel < 0 || s_sel >= g_cmd_n) s_sel = 0; say_sel(); }
+    else notify("MENU OFF");
     return;
   }
   s_combo = combo;
@@ -1073,11 +1150,13 @@ static void dump_cmds(int found, int total) {
   mkdir(DIR_CFG, 0777);
   FILE *f = fopen(F_LIST, "w");
   if (!f) return;
-  int olf = 0;
-  for (int i = 0; i < OL_COUNT; i++) if (ol_addr[i]) olf++;
-  fprintf(f, "# rdr2menu - %d cmds\n", g_cmd_n);
-  fprintf(f, "# natives=%d/%d online=%d/%d\n", found, total, olf, OL_COUNT);
-  fprintf(f, "# controls: R1+O open | dpad nav (L1 x10) | X run/toggle | O close\n");
+  fprintf(f, "# rdr2menu v7 - %d cmds\n", g_cmd_n);
+  fprintf(f, "# natives=%d/%d online=%d/%d layout=%d argc@%u args@%u\n",
+          found, total, ol_found(), OL_COUNT, g_layout, g_off_argc, g_off_args);
+  fprintf(f, "# controls: R1+O (or UP+DOWN) open | dpad nav | X run/toggle | O close\n");
+  fprintf(f, "# unresolved native ids:");
+  for (int i = 0; i < N_COUNT; i++) if (!g_addr[i]) fprintf(f, " %d", i);
+  fprintf(f, "\n");
   for (int i = 0; i < g_cmd_n; i++)
     fprintf(f, "%02d | %s | %s\n", i + 1, g_cmd[i].name, g_cmd[i].kind ? "EXEC" : "TOGGLE");
   fclose(f);
@@ -1085,30 +1164,54 @@ static void dump_cmds(int found, int total) {
 
 /* ---------- hook ---------- */
 static Detour g_detour;
-static int g_hooked = 0, g_inited = 0;
-static volatile int g_busy = 0;                 /* re-entry guard: cur_ped() -> N_GET_PLAYER_PED -> hook */
+static int g_hooked = 0, g_inited = 0, g_hook_kind = -1, g_hook_live = 0;
+static volatile int g_busy = 0;
+static unsigned hk_calls = 0, hk_ticks = 0, hk_last = 0, hk_alt = 0;
 typedef void (*np_t)(void *);
 
-static void hk_get_player_ped(void *ctx) {
-  Detour_Stub(&g_detour, np_t, ctx);            /* always call the real native first */
-  if (g_busy) return;                            /* nested call: original already ran, just return */
+static void hk_native(void *ctx) {
+  Detour_Stub(&g_detour, np_t, ctx);        /* the real native always runs first */
+  if (!g_hooked) return;
+  hk_calls++;
+  if (hk_calls < 64) return;                /* game still booting: touch nothing */
+  if (g_busy) return;
   g_busy = 1;
-  static unsigned last = 0, alt = 0, t = 0;
-  static int first = 0;
-  if (g_addr[N_GET_FRAME_COUNT]) {
-    unsigned fr = patches_frame();
-    if (!fr) { g_busy = 0; return; }             /* game still booting / loading: touch nothing */
-    if (fr == last) { g_busy = 0; return; }      /* run once per rendered frame */
-    last = fr;
-  } else {
-    if ((++alt & 3) != 0) { g_busy = 0; return; }
-  }
-  if (!first) { first = 1; printf("[rdr2menu] hook live\n"); }
-  t++;
+  if (!g_cal_tried) { g_cal_tried = 1; ctx_calibrate(ctx); }
+  unsigned fr = g_addr[N_GET_FRAME_COUNT] ? patches_frame() : 0;
+  if (fr) {
+    if (fr == hk_last) { g_busy = 0; return; }
+    hk_last = fr;
+  } else if ((++hk_alt & 3) != 0) { g_busy = 0; return; }
+  if (hk_ticks++ < 8) { g_busy = 0; return; }
+  if (!g_hook_live) { g_hook_live = 1; klogf("tick live kind=%d frame=%u calls=%u", g_hook_kind, fr, hk_calls); }
   menu_frame(read_buttons());
   patches_tick();
-  if ((t % 30) == 0) cmd_poll();
+  if ((hk_ticks % 30) == 0) cmd_poll();
   g_busy = 0;
+}
+
+static int looks_like_code(uint64_t a) {
+  uint8_t b[16]; int z = 0;
+  memset(b, 0, sizeof b);
+  if (rd(a, b, sizeof b) != 0) return 0;
+  if (b[0] == 0x00 || b[0] == 0xCC) return 0;
+  for (int i = 0; i < 16; i++) if (!b[i]) z++;
+  if (z > 9) return 0;                       /* mostly zeros -> table/data, not code */
+  if (b[5] == 0 && b[6] == 0 && b[7] == 0) return 0;   /* looks like a pointer */
+  return 1;
+}
+
+static int hk_try_install(int id) {
+  uint64_t a = g_addr[id];
+  if (!a) { klogf("hook target %d unresolved", id); return 0; }
+  if (!looks_like_code(a)) { klogf("hook target %d @%llx skipped (looks like data)", id, (unsigned long long)a); return 0; }
+  memset(&g_detour, 0, sizeof g_detour);
+  Detour_Construct(&g_detour, DetourMode_x64);
+  void *stub = Detour_DetourFunction(&g_detour, a, (void *)hk_native);
+  if (!stub) { klogf("detour FAILED target %d @%llx", id, (unsigned long long)a); return 0; }
+  g_hooked = 1; g_hook_kind = id;
+  klogf("hook OK kind=%d @%llx stub=%p", id, (unsigned long long)a, stub);
+  return 1;
 }
 
 static int init_all(void) {
@@ -1122,26 +1225,21 @@ static int init_all(void) {
   if (!pi.base_address) return -1;
 
   g_inited = 1;
-  build_cmd_table();
+  setvbuf(stdout, 0, _IONBF, 0);
   mkdir(DIR_CFG, 0777);
-  printf("[rdr2menu] init base=%llx eu=%d\n", (unsigned long long)pi.base_address, is_eu);
+  remove(F_LOG);
+  build_cmd_table();
+  klogf("init v7 base=%llx eu=%d ver=%s tid=%s",
+        (unsigned long long)pi.base_address, is_eu, pi.version, pi.titleid);
   patches_init(pi.base_address, is_eu);
-  printf("[rdr2menu] scan natives=%d/%d\n", patches_found(), patches_total());
   dump_cmds(patches_found(), patches_total());
   notify("rdr2menu %d cmds - natives %d/%d", g_cmd_n, patches_found(), patches_total());
 
-  uint64_t gpp = patches_get_player_ped();
-  if (gpp) {
-    Detour_Construct(&g_detour, DetourMode_x64);
-    void *stub = Detour_DetourFunction(&g_detour, gpp, (void *)hk_get_player_ped);
-    g_hooked = (stub != 0);
-    printf("[rdr2menu] hook %s gpp=%llx stub=%p\n", g_hooked ? "OK" : "FAIL",
-           (unsigned long long)gpp, stub);
-    notify(g_hooked ? "hook OK - R1+O = menu" : "hook FAILED - see klog");
-  } else {
-    printf("[rdr2menu] GET_PLAYER_PED not resolved - no hook\n");
-    notify("hook FAILED - see cmds.txt");
-  }
+  int cand[3] = { N_WAIT, N_GET_PLAYER_PED, N_PLAYER_PED_ID };
+  int ok = 0;
+  for (int i = 0; i < 3 && !ok; i++) ok = hk_try_install(cand[i]);
+  if (ok) notify("hook OK - R1+O = menu");
+  else    notify("rdr2menu: hook FAILED - see last.log");
   return 0;
 }
 
@@ -1149,7 +1247,7 @@ int32_t attr_public plugin_load(int32_t argc, const char *argv[]) { (void)argc; 
 
 int32_t attr_public plugin_unload(int32_t argc, const char *argv[]) {
   (void)argc; (void)argv;
-  if (g_hooked) { Detour_RestoreFunction(&g_detour); Detour_Destroy(&g_detour); g_hooked = 0; }
+  if (g_hooked) { g_hooked = 0; Detour_RestoreFunction(&g_detour); Detour_Destroy(&g_detour); }
   patches_all_off();
   return 0;
 }
@@ -1157,6 +1255,6 @@ int32_t attr_public plugin_unload(int32_t argc, const char *argv[]) {
 int32_t module_start(size_t argc, const void *args) { (void)argc; (void)args; init_all(); return 0; }
 int32_t module_stop(size_t argc, const void *args) {
   (void)argc; (void)args;
-  if (g_hooked) { Detour_RestoreFunction(&g_detour); Detour_Destroy(&g_detour); g_hooked = 0; }
+  if (g_hooked) { g_hooked = 0; Detour_RestoreFunction(&g_detour); Detour_Destroy(&g_detour); }
   return 0;
 }
