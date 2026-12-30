@@ -859,72 +859,80 @@ void ol_init(uint64_t base, int is_eu) {
   }
 }
 
-/* ---------- command table ---------- */
+/* ---------- command table (بدون ماكرو) ---------- */
 static void build_cmd_table(void) {
-  int n = 0;
-#define CMD(name, kind, flag, fn) do { g_cmd[n].name = name; g_cmd[n].kind = kind; g_cmd[n].flag = flag; g_cmd[n].run = fn; n++; } while (0)
-  CMD("God Mode",               0, &g_ps.god,            0);
-  CMD("Never Wanted",           0, &g_ps.never_wanted,   0);
-  CMD("Super Run",              0, &g_ps.super_run,      0);
-  CMD("Super Swim",             0, &g_ps.super_swim,     0);
-  CMD("Super Jump",             0, &g_ps.super_jump,     0);
-  CMD("Invisibility",           0, &g_ps.invisible,      0);
-  CMD("Slow Motion",            0, &g_ps.slow_mo,        0);
-  CMD("Unlimited Stamina",      0, &g_ps.inf_stamina,    0);
-  CMD("Unlimited Dead Eye",     0, &g_ps.inf_deadeye,    0);
-  CMD("Player Ignore",          0, &g_ps.ignore,         0);
-  CMD("Remove Satchel",         0, &g_ps.no_satchel,     0);
-  CMD("Heal + Full Cores",      1, 0, act_heal);
-  CMD("Clean Player",           1, 0, act_clean);
-  CMD("Self Kill",              1, 0, act_kill_self);
-  CMD("Horse Bonding Max",      1, 0, act_bond);
-  CMD("Infinite Ammo",          0, &g_ps.inf_ammo,       0);
-  CMD("One Hit Kill",           0, &g_ps.one_hit,        0);
-  CMD("Teleport Gun",           0, &g_ps.tp_gun,         0);
-  CMD("Rapid Fire",             0, &g_ps.rapid_fire,     0);
-  CMD("Perfect Accuracy",       0, &g_ps.accuracy,       0);
-  CMD("Explosive Bullets",      0, &g_ps.explosive,      0);
-  CMD("Give All Weapons",       1, 0, act_give_weapons);
-  CMD("Give All Ammo",          1, 0, act_give_ammo);
-  CMD("Max Upgrade Weapons",    1, 0, act_max_upgrade);
-  CMD("Equip Semi-Auto",        1, 0, act_semiauto);
-  CMD("Equip Best Weapon",      1, 0, act_equip_best);
-  CMD("Dual Wield ON",          1, 0, act_dual_on);
-  CMD("Dual Wield OFF",         1, 0, act_dual_off);
-  CMD("Take All Weapons",       1, 0, act_take_weapons);
-  CMD("Horse God",              0, &g_ps.h_god,          0);
-  CMD("Horse Infinite Stamina", 0, &g_ps.h_stamina,      0);
-  CMD("Horse Invisible",        0, &g_ps.h_invis,        0);
-  CMD("Horse Super Run",        0, &g_ps.h_run,          0);
-  CMD("Freeze Time",            0, &g_ps.freeze_time,    0);
-  CMD("Freeze Weather",         0, &g_ps.freeze_weather, 0);
-  CMD("Add Money (step)",       1, 0, act_money);
-  CMD("Money Step: Cycle",      1, 0, act_money_cycle);
-  CMD("Honor +50",              1, 0, act_hon_up);
-  CMD("Honor -50",              1, 0, act_hon_down);
-  CMD("Honor Max",              1, 0, act_hon_max);
-  CMD("Honor Min",              1, 0, act_hon_min);
-  CMD("Weather: Apply",         1, 0, act_weather);
-  CMD("Weather: Next",          1, 0, act_weather_next);
-  CMD("Time: Night 22:00",      1, 0, act_t_night);
-  CMD("Time: Noon 12:00",       1, 0, act_t_noon);
-  CMD("Time: Dawn 06:00",       1, 0, act_t_dawn);
-  CMD("* Loot Chest",           1, 0, ol_loot);
-  CMD("Money Bag x1",           1, 0, ol_money1);
-  CMD("Money Step",             1, 0, ol_money_step);
-  CMD("Money Rain (loop)",      0, &ol_rain_on, 0);
-  CMD("Deer x5",                1, 0, ol_deer);
-  CMD("Bear",                   1, 0, ol_bear);
-  CMD("Cougar",                 1, 0, ol_cougar);
-  CMD("Elk + Moose",            1, 0, ol_elk);
-  CMD("Kill Spawned",           1, 0, ol_kill_all);
-  CMD("Clear Spawned",          1, 0, ol_clear);
-  CMD("XP Loop (deer)",         0, &ol_xploop_on, 0);
-  CMD("XP Stat +500 (loop)",    0, &ol_xpstat_on, 0);
-  CMD("XP Stat +5000",          1, 0, ol_xp_big);
-  CMD("Rank Stat +1",           1, 0, ol_rank_add);
-  CMD("Gold Stat +100",         1, 0, ol_gold_stat);
-#undef CMD
+  static const PatchCmd t[] = {
+    /* ===== اللاعب / القوة ===== */
+    { "God Mode",               0, &g_ps.god,            0 },
+    { "Never Wanted",           0, &g_ps.never_wanted,   0 },
+    { "Super Run",              0, &g_ps.super_run,      0 },
+    { "Super Swim",             0, &g_ps.super_swim,     0 },
+    { "Super Jump",             0, &g_ps.super_jump,     0 },
+    { "Invisibility",           0, &g_ps.invisible,      0 },
+    { "Slow Motion",            0, &g_ps.slow_mo,        0 },
+    { "Unlimited Stamina",      0, &g_ps.inf_stamina,    0 },
+    { "Unlimited Dead Eye",     0, &g_ps.inf_deadeye,    0 },
+    { "Player Ignore",          0, &g_ps.ignore,         0 },
+    { "Remove Satchel",         0, &g_ps.no_satchel,     0 },
+    { "Heal + Full Cores",      1, 0, act_heal },
+    { "Clean Player",           1, 0, act_clean },
+    { "Self Kill",              1, 0, act_kill_self },
+    { "Horse Bonding Max",      1, 0, act_bond },
+    /* ===== الأسلحة ===== */
+    { "Infinite Ammo",          0, &g_ps.inf_ammo,       0 },
+    { "One Hit Kill",           0, &g_ps.one_hit,        0 },
+    { "Teleport Gun",           0, &g_ps.tp_gun,         0 },
+    { "Rapid Fire",             0, &g_ps.rapid_fire,     0 },
+    { "Perfect Accuracy",       0, &g_ps.accuracy,       0 },
+    { "Explosive Bullets",      0, &g_ps.explosive,      0 },
+    { "Give All Weapons",       1, 0, act_give_weapons },
+    { "Give All Ammo",          1, 0, act_give_ammo },
+    { "Max Upgrade Weapons",    1, 0, act_max_upgrade },
+    { "Equip Semi-Auto",        1, 0, act_semiauto },
+    { "Equip Best Weapon",      1, 0, act_equip_best },
+    { "Dual Wield ON",          1, 0, act_dual_on },
+    { "Dual Wield OFF",         1, 0, act_dual_off },
+    { "Take All Weapons",       1, 0, act_take_weapons },
+    /* ===== الحصان ===== */
+    { "Horse God",              0, &g_ps.h_god,          0 },
+    { "Horse Infinite Stamina", 0, &g_ps.h_stamina,      0 },
+    { "Horse Invisible",        0, &g_ps.h_invis,        0 },
+    { "Horse Super Run",        0, &g_ps.h_run,          0 },
+    /* ===== العالم / الفلوس ===== */
+    { "Freeze Time",            0, &g_ps.freeze_time,    0 },
+    { "Freeze Weather",         0, &g_ps.freeze_weather, 0 },
+    { "Add Money (step)",       1, 0, act_money },
+    { "Money Step: Cycle",      1, 0, act_money_cycle },
+    { "Honor +50",              1, 0, act_hon_up },
+    { "Honor -50",              1, 0, act_hon_down },
+    { "Honor Max",              1, 0, act_hon_max },
+    { "Honor Min",              1, 0, act_hon_min },
+    { "Weather: Apply",         1, 0, act_weather },
+    { "Weather: Next",          1, 0, act_weather_next },
+    { "Time: Night 22:00",      1, 0, act_t_night },
+    { "Time: Noon 12:00",       1, 0, act_t_noon },
+    { "Time: Dawn 06:00",       1, 0, act_t_dawn },
+    /* ===== أونلاين ===== */
+    { "* Loot Chest",           1, 0, ol_loot },
+    { "Money Bag x1",           1, 0, ol_money1 },
+    { "Money Step",             1, 0, ol_money_step },
+    { "Money Rain (loop)",      0, &ol_rain_on, 0 },
+    { "Deer x5",                1, 0, ol_deer },
+    { "Bear",                   1, 0, ol_bear },
+    { "Cougar",                 1, 0, ol_cougar },
+    { "Elk + Moose",            1, 0, ol_elk },
+    { "Kill Spawned",           1, 0, ol_kill_all },
+    { "Clear Spawned",          1, 0, ol_clear },
+    { "XP Loop (deer)",         0, &ol_xploop_on, 0 },
+    { "XP Stat +500 (loop)",    0, &ol_xpstat_on, 0 },
+    { "XP Stat +5000",          1, 0, ol_xp_big },
+    { "Rank Stat +1",           1, 0, ol_rank_add },
+    { "Gold Stat +100",         1, 0, ol_gold_stat },
+  };
+  int n = (int)(sizeof(t) / sizeof(t[0]));
+  int cap = (int)(sizeof(g_cmd) / sizeof(g_cmd[0]));
+  if (n > cap) n = cap;
+  memcpy(g_cmd, t, (size_t)n * sizeof(PatchCmd));
   g_cmd_n = n;
 }
 
