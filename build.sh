@@ -1,5 +1,5 @@
-\#!/usr/bin/env bash
-# rdr2menu builder v6 — نفس وصفة cowboy-menu: مكتبات PS4 الحقيقية + libGoldHEN_Hook
+#!/usr/bin/env bash
+# rdr2menu builder v6 — PS4 real libs + libGoldHEN_Hook
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
