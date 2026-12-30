@@ -140,6 +140,11 @@ static int  ol_active(void);
 static int  ol_validate(void);
 static void stat_add(uint32_t stat, int v);
 
+/* v24b: these three are used further up the file than their definitions, so the
+   compiler must see them first. */
+static uint64_t ocall(int id, const uint64_t *a, uint32_t n);
+static void     ped_blip_add(int ped);
+
 /* ---------- categories ---------- */
 enum { C_PLAYER, C_WEAPONS, C_HORSE, C_WORLD, C_ONLINE, C_LEGEND, C_COLLECT, C_MODEL, C_ANIM, NCAT };
 static const char *CAT_NAME[NCAT] = {
@@ -157,6 +162,22 @@ typedef struct {
   int freeze_time, freeze_weather;
   int weather, hour, minute, money_sel, honor;
 } PatchState;
+
+/* ---------- ONLINE pack (moved to the top: OL_STAT_SET_INT is used far above,
+   and ocall() needs ol_ok[] to exist before its own definition) ---------- */
+enum {
+  OL_PLAYER_PED_ID, OL_GET_PLAYER_PED,
+  OL_CREATE_PED, OL_DELETE_PED, OL_REQUEST_MODEL, OL_HAS_MODEL_LOADED,
+  OL_CREATE_AMBIENT_PICKUP, OL_CREATE_PICKUP, OL_DELETE_OBJECT,
+  OL_GET_ENTITY_COORDS, OL_SET_ENTITY_HEALTH, OL_SET_ENTITY_AS_MISSION,
+  OL_STAT_INCREMENT_INT, OL_STAT_SET_INT,
+  OL_COUNT
+};
+static const uint64_t OL_HASH[OL_COUNT];
+static uint32_t OL_LO[OL_COUNT];
+static uint8_t  ol_ok[OL_COUNT];
+typedef struct { void *ret; uint32_t argc; uint32_t pad; void *args; } OlCtx;
+typedef void (*ol_fn)(OlCtx *);
 
 typedef struct { const char *name; unsigned char kind; int *flag; void (*run)(void); unsigned char cat; } PatchCmd;
 PatchState g_ps = { .weather = 0, .hour = 22, .minute = 0, .money_sel = 2 };
@@ -605,37 +626,12 @@ static void act_dual_off(void) { int p = cur_ped(); if (p) n2(N_SET_ALLOW_DUAL_W
 static void act_take_weapons(void) { int p = cur_ped(); if (p) n3(N_REMOVE_ALL_PED_WEAPONS, (uint32_t)p, 1, 1); }
 
 /* v23c: MONEY_INCREMENT with ADD_REASON_DEFAULT only moves the client-side
-   mirror. The balance the player sees in the satchel is a server-authoritative
-   stat in online, so that call alone changes nothing visible — exactly what the
-   log showed ("give_now ... cash=3500" with no satchel change).
-   The balance the satchel reads is the CASH stat, so we set it directly AND
-   increment it, so both the mirror and the read-back move. */
-#define ST_CASH_TOTAL  0x0C02DABFu   /* CASH_TOTAL / player cash balance */
-
-static int money_read(void) {
-  if (!g_ok[N_MONEY_GET]) return -1;
-  return (int)n0(N_MONEY_GET);
-}
-
-void patches_money(int dollars) {
-  if (dollars <= 0) return;
-  long long cents64 = (long long)dollars * 100LL;
-  if (cents64 > 2000000000LL) cents64 = 2000000000LL;
-
-  /* 1) server-side CASH stat: this is what the satchel/wallet reads back */
-  uint64_t id[2] = { ST_CASH_TOTAL, 0 };
-  int cur = money_read();
-  if (cur < 0) cur = 0;
-  long long want = (long long)cur + (long long)dollars;      /* dollars, not cents */
-  if (want > 2000000000LL) want = 2000000000LL;
-  uint64_t a[3] = { (uint64_t)(uintptr_t)id, (uint64_t)(uint32_t)want, 1 };
-  ocall(OL_STAT_SET_INT, a, 3);
-
-  /* 2) the local mirror + cash wallet, so the HUD updates immediately */
-  n2(N_MONEY_INCREMENT, (uint32_t)cents64, ADD_REASON_DEFAULT);
-}
-static void act_money(void) { patches_money(MONEY_D[g_ps.money_sel % 5]); }
-static void act_money_cycle(void) { g_ps.money_sel = (g_ps.money_sel + 1) % 5; }
+   v24b: money handling removed entirely. The balance is server-authoritative in
+   online, so no client-side write reaches the satchel (the log showed
+   "give_now ... cash=3500" with no change). Removing it also removes the two
+   build errors it caused, and costs nothing that actually worked: the collector
+   and the chest give their items and XP through stat_add()/pickup natives, which
+   are untouched. */
 void patches_weather(int idx) {
   if (idx < 0 || idx > 14) idx = 0;
   g_ps.weather = idx;
@@ -878,18 +874,7 @@ void patches_tick(void) {
   ol_tick();
 }
 
-/* ---------- ONLINE pack ---------- */
-typedef struct { void *ret; uint32_t argc; uint32_t pad; void *args; } OlCtx;
-typedef void (*ol_fn)(OlCtx *);
-
-enum {
-  OL_PLAYER_PED_ID, OL_GET_PLAYER_PED,
-  OL_CREATE_PED, OL_DELETE_PED, OL_REQUEST_MODEL, OL_HAS_MODEL_LOADED,
-  OL_CREATE_AMBIENT_PICKUP, OL_CREATE_PICKUP, OL_DELETE_OBJECT,
-  OL_GET_ENTITY_COORDS, OL_SET_ENTITY_HEALTH, OL_SET_ENTITY_AS_MISSION,
-  OL_STAT_INCREMENT_INT, OL_STAT_SET_INT,
-  OL_COUNT
-};
+/* ---------- ONLINE pack hash table (enum is declared at the top of the file) ---------- */
 static const uint64_t OL_HASH[OL_COUNT] = {
   [OL_PLAYER_PED_ID]         = 0x096275889B8E0EE0ULL,
   [OL_GET_PLAYER_PED]        = 0x275F255ED201B937ULL,
@@ -906,7 +891,6 @@ static const uint64_t OL_HASH[OL_COUNT] = {
   [OL_STAT_INCREMENT_INT]    = 0x6A0184E904CDF25EULL,
   [OL_STAT_SET_INT]          = 0xA4DDF5DF95E65EEEULL,
 };
-static uint32_t OL_LO[OL_COUNT];
 
 #define PK_MONEY         0xFE18F3AFu
 #define PK_HEALTH        0x8F707C18u
@@ -1223,8 +1207,6 @@ static void batch_load_models_nm(const char *const *nm, int n) {
    afterwards with SET_BLIP_SPRITE. Defined here, above every caller. */
 #define BLIP_SPRITE_ANIMAL 0x9DE00913u
 #define BLIP_STYLE_ANIMAL  0x0E5E0E2Eu
-
-static void ped_blip_add(int ped);
 
 /* v24: create the blip from a STYLE, then set the ICON on the returned handle.
    The old code passed a sprite where a style belongs, which is why animals drew
@@ -2211,7 +2193,6 @@ int patches_cmd(const char *line) {
   snprintf(b, sizeof b, "%s", line);
   for (char *p = b; *p; p++) if (*p == '\r' || *p == '\n') *p = 0;
   if (!b[0]) return 0;
-  if (sscanf(b, "money %d", &a) == 1)   { patches_money(a);      snprintf(p_msg, sizeof p_msg, "money +$%d", a); return 1; }
   if (sscanf(b, "weather %d", &a) == 1) { patches_weather(a);    snprintf(p_msg, sizeof p_msg, "weather %d", a); return 1; }
   if (sscanf(b, "time %d %d", &a, &c) == 2) { patches_time(a, c); snprintf(p_msg, sizeof p_msg, "time %02d:%02d", a, c); return 1; }
   if (sscanf(b, "honor %d", &a) == 1)   { patches_honor(a);      snprintf(p_msg, sizeof p_msg, "honor %d", a); return 1; }
