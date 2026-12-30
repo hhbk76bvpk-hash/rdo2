@@ -1127,6 +1127,29 @@ static int spawn_pickup(uint32_t hash, float dx, float dy, int amount) {
   return spawn_pickup_m(hash, 0, amount, dx, dy);
 }
 
+/* v23 FIX: the collector spawn never requested/loaded the pickup model, so
+   pq_tick() counted s_pq_n up and never drained it -> "queued" forever, nothing
+   ever appeared and the menu looked frozen. Models are now pre-requested for the
+   whole set BEFORE anything is queued, and a hard watchdog flushes every queue
+   entry after ~2s (120 ticks) whether or not the model reports loaded, so a
+   missing/failed model can no longer stall the queue. Declared here so every
+   user below sees them. */
+#define PQ_WATCHDOG 120
+#define PQ_CAP      192
+
+static void batch_load_models_nm(const char *const *nm, int n) {
+  if (!ol_ok[OL_REQUEST_MODEL]) return;
+  for (int i = 0; i < n; i++) {
+    uint32_t m = joaat(nm[i]);
+    if (!m) continue;
+    o1(OL_REQUEST_MODEL, m);
+    for (int k = 0; k < 3 && ol_ok[OL_HAS_MODEL_LOADED]; k++) {
+      if ((int)o1(OL_HAS_MODEL_LOADED, m)) break;
+      usleep(20000);
+    }
+  }
+}
+
 static void pq_add(uint32_t hash, uint32_t model, int value, float dx, float dy) {
   if (s_pq_n >= 64) { spawn_pickup_m(hash, model, value, dx, dy); return; }
   PendPick *p = &s_pq[s_pq_n++];
@@ -1290,28 +1313,6 @@ static void col_give_now(const char *const *nm, int n, int count, int value, con
   snprintf(o_msg, sizeof o_msg, "%s x%d -> BAG (instant) +$%d", label, q, value * q);
   klogf("give_now %s x%d cash=%d", label, q, value * q);
 }
-/* v23 FIX: the collector spawn never requested/loaded the pickup model, so
-   pq_tick() counted s_pq_n up and never drained it -> "queued" forever, nothing
-   ever appeared and the menu looked frozen. Models are now pre-requested for the
-   whole set BEFORE anything is queued (batch_load_models), and a hard watchdog
-   flushes every queue entry after ~2s (120 ticks) whether or not the model
-   reports loaded, so a missing/failed model can no longer stall the queue. */
-#define PQ_WATCHDOG 120
-#define PQ_CAP      192
-
-static void batch_load_models_nm(const char *const *nm, int n) {
-  if (!ol_ok[OL_REQUEST_MODEL]) return;
-  for (int i = 0; i < n; i++) {
-    uint32_t m = joaat(nm[i]);
-    if (!m) continue;
-    o1(OL_REQUEST_MODEL, m);
-    for (int k = 0; k < 3 && ol_ok[OL_HAS_MODEL_LOADED]; k++) {
-      if ((int)o1(OL_HAS_MODEL_LOADED, m)) break;
-      usleep(20000);
-    }
-  }
-}
-
 /* v23: collector -> satchel. 0-offset ambient pickups land on the player and are
    pulled into the satchel, so the item really is "collected" in online. */
 static void col_spawn_bag(const char *const *nm, int n, int count, int value, const char *label) {
