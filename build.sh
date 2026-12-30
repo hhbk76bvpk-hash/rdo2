@@ -1,192 +1,79 @@
 #!/usr/bin/env bash
-# rdr2menu builder v5 — يعمل حتى لو التوولتشين ما فيه libSce*.so (يولّد stubs.so تلقائياً)
+# rdr2menu builder v6 — نفس وصفة cowboy-menu: مكتبات PS4 الحقيقية + libGoldHEN_Hook
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-NAME="rdr2menu"
+TC="${OO_PS4_TOOLCHAIN:-$HOME/OpenOrbis/PS4Toolchain}"
+SDK="${GOLDHEN_SDK:-$ROOT/GoldHEN_Plugins_SDK}"
 step(){ echo; echo "==> $*"; }
 die(){ echo; echo "❌ BUILD FAILED: $*"; exit 1; }
-trap 'echo; echo "❌ BUILD FAILED at line $LINENO: $BASH_COMMAND"' ERR
 
-NM=""
-for c in llvm-nm nm; do
-  if command -v "$c" >/dev/null 2>&1; then NM="$c"; break; fi
-done
-
-step "[1/8] tools"
-for t in clang ld.lld git curl tar; do
+step "[1/6] tools"
+for t in clang ld.lld make git curl tar; do
   command -v "$t" >/dev/null 2>&1 || die "missing tool: $t"
 done
-[ -n "$NM" ] || die "missing llvm-nm / nm"
 clang --version | head -n1
 
-step "[2/8] source"
-[ -f "source/$NAME.c" ] || die "missing source/$NAME.c"
-wc -l "source/$NAME.c"
-
-step "[3/8] toolchain tarball"
-mkdir -p .tc
-TARBALL=".tc/toolchain.tar.gz"
-URL="https://github.com/illusionyy/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.tar.gz"
-sz=0
-if [ -f "$TARBALL" ]; then sz=$(stat -c%s "$TARBALL" 2>/dev/null || echo 0); fi
-if [ "$sz" -lt 50000000 ]; then
-  echo "downloading: $URL"
-  rm -f "$TARBALL"
-  curl -L --fail --retry 3 --retry-delay 2 --connect-timeout 20 -o "$TARBALL" "$URL" || die "download failed"
+step "[2/6] OpenOrbis toolchain (illusion0001)"
+if [ ! -f "$TC/link.x" ]; then
+  echo "extracting toolchain -> $TC"
+  curl -sL https://github.com/illusion0001/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.tar.gz \
+    | tar xz -C "$HOME"
 fi
-ls -lh "$TARBALL"
-
-step "[4/8] extract + locate"
-if [ ! -f "$ROOT/OpenOrbis/link.x" ]; then
-  rm -rf .tc/x && mkdir -p .tc/x
-  tar -xzf "$TARBALL" -C .tc/x
-  LINKX="$(find .tc/x -type f -name link.x | awk '{print length"\t"$0}' | sort -n | head -n1 | cut -f2-)"
-  [ -n "$LINKX" ] || die "link.x not found in toolchain"
-  echo "link.x -> $LINKX"
-  rm -rf "$ROOT/OpenOrbis"
-  mv "$(dirname "$LINKX")" "$ROOT/OpenOrbis"
-  rm -rf .tc/x
-fi
-TC="$ROOT/OpenOrbis"
 export OO_PS4_TOOLCHAIN="$TC"
+[ -f "$TC/link.x" ] || die "link.x missing in $TC"
 
-LK="$(find "$TC" -path '*/orbis/libkernel.h' -print -quit 2>/dev/null || true)"
-[ -n "$LK" ] || die "orbis/libkernel.h not found in toolchain"
-TC_INC="$(dirname "$(dirname "$LK")")"
+ls "$TC/lib" > "$ROOT/tc_lib.txt" 2>/dev/null || die "no lib dir in $TC"
+echo "--- PS4 stub libs found ---"
+grep -Ei 'SceLibcInternal|libkernel|SceSysmodule' "$ROOT/tc_lib.txt" | head -n 12 || true
+grep -q 'libSceLibcInternal' "$ROOT/tc_lib.txt" || { head -n 40 "$ROOT/tc_lib.txt"; die "libSceLibcInternal missing in $TC/lib"; }
 
-STUB="$(find "$TC" \( -name 'libSceLibcInternal.so' -o -name 'libSceLibcInternal.a' \) -print -quit 2>/dev/null || true)"
-TC_LIB=""
-if [ -n "$STUB" ]; then
-  TC_LIB="$(dirname "$STUB")"
-else
-  TC_LIB="$(find "$TC" -maxdepth 3 -type d -name lib -print -quit 2>/dev/null || true)"
+step "[3/6] GoldHEN Plugins SDK"
+if [ ! -f "$SDK/Makefile" ]; then
+  git clone --depth 1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git "$SDK"
 fi
-echo "TC=$TC"
-echo "TC_INC=$TC_INC"
-echo "TC_LIB=${TC_LIB:-none}"
-if [ -n "$TC_LIB" ]; then
-  echo "--- stubs in TC_LIB ---"
-  ls "$TC_LIB" | grep -Ei 'SceLibcInternal|libkernel|SceSysmodule|ScePad' | head -n 15 || true
-fi
-echo "--- libs sample ---"
-find "$TC" \( -name '*.a' -o -name '*.so' \) 2>/dev/null | head -n 20 || true
+make -C "$SDK" > "$ROOT/sdk.log" 2>&1 || { tail -n 30 "$ROOT/sdk.log"; die "SDK build failed"; }
+make -C "$SDK" install > "$ROOT/sdk_install.log" 2>&1 || { tail -n 30 "$ROOT/sdk_install.log"; die "SDK install failed"; }
+cp -f "$SDK/build/crtprx.o" "$TC/lib/crtprx.o"
+[ -f "$TC/include/GoldHEN/Common.h" ] || die "GoldHEN headers missing in $TC/include/GoldHEN"
+[ -f "$TC/lib/libGoldHEN_Hook.a" ] || die "libGoldHEN_Hook.a missing in $TC/lib"
+[ -f "$TC/lib/crtprx.o" ] || die "crtprx.o missing"
 
-step "[5/8] GoldHEN Plugin SDK"
-SDK="$ROOT/SDK"
-if [ ! -f "$SDK/include/Common.h" ] || [ ! -f "$SDK/crt/crtprx.c" ] || [ ! -f "$SDK/source/Detour.c" ]; then
-  rm -rf "$SDK"
-  git clone --depth=1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git "$SDK" || die "SDK clone failed"
-fi
-rm -rf "$SDK/build" && mkdir -p "$SDK/build"
-
-clang -target x86_64-pc-linux-gnu -ffreestanding -nostdlib -fno-builtin -fPIC \
-  -isysroot "$TC" -isystem "$TC_INC" -c "$SDK/crt/crtprx.c" -o "$SDK/build/crtprx.o" \
-  || die "crtprx compile failed"
-
-SDK_OBJS=()
-for f in "$SDK"/source/*.c; do
-  o="$SDK/build/$(basename "${f%.c}").o"
-  echo "  SDK CC $(basename "$f")"
-  clang --target=x86_64-pc-freebsd12-elf -fPIC -O2 -funwind-tables -c \
-    -DDEBUG=0 -D__USE_PRINTF__ -isysroot "$TC" -isystem "$TC_INC" -I"$SDK/include" -w \
-    "$f" -o "$o" || die "SDK compile failed: $f"
-  SDK_OBJS+=("$o")
-done
-ls -l "$SDK/build"
-
-step "[6/8] compile $NAME"
+step "[4/6] compile source/rdr2menu.c"
 rm -rf build && mkdir -p build bin
-CFLAGS=(--target=x86_64-pc-freebsd12-elf -fPIC -O2 -funwind-tables -c
-  -DDEBUG=0 -D__USE_PRINTF__
-  -isysroot "$TC" -isystem "$TC_INC" -I"$SDK/include" -Isource
-  -Wall -Wno-unknown-warning-option
-  -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable
-  -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-incompatible-function-pointer-types
-  -Wno-implicit-function-declaration -Wno-format)
-set +e
-clang "${CFLAGS[@]}" -o "build/$NAME.o" "source/$NAME.c" > compile.log 2>&1
-RC=$?
-set -e
-if [ "$RC" -ne 0 ]; then
-  echo "----- clang output -----"
-  cat compile.log
-  echo "------------------------"
-  die "compile error"
-fi
-ls -l "build/$NAME.o"
+clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -O2 \
+  -isysroot "$TC" -isystem "$TC/include" -isystem "$TC/include/GoldHEN" \
+  -Isource -o build/rdr2menu.o source/rdr2menu.c > compile.log 2>&1 \
+  || { cat compile.log; die "compile error"; }
+grep -m 5 -E 'warning:|error:' compile.log || true
+ls -l build/rdr2menu.o
 
-step "[7/8] link"
-: > link.log
-LINK_FLAGS=(-m elf_x86_64 -pie --script "$TC/link.x" -e _init --eh-frame-hdr)
-if [ -n "$TC_LIB" ]; then LINK_L=("-L$TC_LIB"); else LINK_L=("-L$TC"); fi
-ALL_OBJS=("$SDK/build/crtprx.o" "build/$NAME.o" "${SDK_OBJS[@]}")
-
-try(){
-  echo "try: $*" >> link.log
-  if ld.lld "${LINK_FLAGS[@]}" "${LINK_L[@]}" -L"$SDK" "${ALL_OBJS[@]}" "$@" -o "bin/$NAME.elf" >> link.log 2>&1; then
-    return 0
-  else
-    return 1
-  fi
-}
-
-linked=0
-if [ -n "$STUB" ]; then
-  if try -lSceLibcInternal -lkernel -lSceSysmodule; then linked=1; echo "link OK: toolchain stubs"; fi
-  if [ "$linked" -eq 0 ] && try -lGoldHEN_Hook -lSceLibcInternal -lkernel -lSceSysmodule; then linked=1; echo "link OK: toolchain stubs + hook lib"; fi
+step "[5/6] link (real libs — ممنوع stubs)"
+ld.lld build/rdr2menu.o "$TC/lib/crtprx.o" -o build/rdr2menu.elf \
+  -m elf_x86_64 -pie --script "$TC/link.x" -e _init --eh-frame-hdr \
+  -L"$TC/lib" -lSceLibcInternal -lkernel -lSceSysmodule -lGoldHEN_Hook \
+  > link.log 2>&1 || { cat link.log; die "link error"; }
+ls -lh build/rdr2menu.elf
+if command -v readelf >/dev/null 2>&1; then
+  echo "--- NEEDED ---"
+  readelf -d build/rdr2menu.elf | grep -i needed || true
 fi
 
-if [ "$linked" -eq 0 ]; then
-  echo "toolchain stubs غير متوفرة → توليد stubs.so تلقائياً من الرموز الناقصة"
-  "$NM" -u "${ALL_OBJS[@]}" 2>/dev/null | awk '{print $NF}' | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | sort -u > build/undef.txt || true
-  "$NM" --defined-only --extern-only "${ALL_OBJS[@]}" 2>/dev/null | awk '{print $NF}' | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | sort -u > build/def.txt || true
-  comm -23 build/undef.txt build/def.txt \
-    | grep -Ev '^(_GLOBAL_OFFSET_TABLE_|__bss_start|_edata|_end|_DYNAMIC|_init|_fini)$' \
-    > build/stub_syms.txt || true
-  echo "undefined symbols to stub: $(wc -l < build/stub_syms.txt)"
-  head -n 40 build/stub_syms.txt
-
-  {
-    echo ".text"
-    while IFS= read -r s; do
-      [ -n "$s" ] || continue
-      echo ".globl $s"
-      echo ".type $s,@function"
-      echo "$s:"
-      echo "  xor %eax, %eax"
-      echo "  ret"
-    done < build/stub_syms.txt
-  } > build/stubs.S
-
-  clang -target x86_64-pc-linux-gnu -c build/stubs.S -o build/stubs.o || die "stubs.S compile failed"
-  ld.lld -shared build/stubs.o -o build/stubs.so || die "stubs.so link failed"
-  if try build/stubs.so; then linked=1; echo "link OK: auto stubs ($(wc -l < build/stub_syms.txt) symbols)"; fi
+step "[6/6] create PRX"
+CFS="$TC/bin/linux/create-fself"
+if [ ! -x "$CFS" ]; then
+  CFS="$(find "$TC" -type f -name create-fself | head -n 1)"
+  chmod +x "$CFS" 2>/dev/null || true
 fi
-
-if [ "$linked" -eq 0 ]; then
-  echo "----- link.log (tail) -----"
-  tail -n 60 link.log
-  echo "---------------------------"
-  die "link error"
-fi
-ls -lh "bin/$NAME.elf"
-
-step "[8/8] create PRX"
-CFS="$(find "$TC" -type f -name 'create-fself*' | grep -m1 '/linux/' || true)"
-if [ -z "$CFS" ]; then CFS="$(find "$TC" -type f -name 'create-fself*' | head -n1 || true)"; fi
 [ -n "$CFS" ] || die "create-fself not found"
-chmod +x "$CFS" 2>/dev/null || true
-rm -f "bin/$NAME.prx"
-set +e
-"$CFS" -in="bin/$NAME.elf" -out="bin/$NAME.oelf" --lib="bin/$NAME.prx" --paid 0x3800000000000011 > prx.log 2>&1
-RC=$?
-set -e
-if [ "$RC" -ne 0 ]; then cat prx.log; die "create-fself error"; fi
-[ -s "bin/$NAME.prx" ] || { cat prx.log; die "prx not produced"; }
+rm -f bin/rdr2menu.prx
+"$CFS" -in=build/rdr2menu.elf -out=build/rdr2menu.oelf \
+  --lib=bin/rdr2menu.prx --paid 0x3800000000000011 > prx.log 2>&1 \
+  || { cat prx.log; die "create-fself error"; }
+[ -s bin/rdr2menu.prx ] || { cat prx.log; die "prx not created"; }
 
-ls -lh "bin/$NAME.prx"
-sha256sum "bin/$NAME.prx" || true
+ls -lh bin/rdr2menu.prx
+sha256sum bin/rdr2menu.prx || true
 echo
-echo "✅ DONE -> bin/$NAME.prx"
+echo "✅ DONE -> bin/rdr2menu.prx"
