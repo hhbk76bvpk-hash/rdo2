@@ -184,6 +184,7 @@ enum {
   N_GROUND_Z, N_CREATE_OBJ, N_PLACE_GROUND, N_SET_OBJ_TGT,
   N_IS_DIS_CTRL_PRESSED,
   N_BLIP_ENT,
+  N_SET_RANDOM_OUTFIT_VARIATION,
   N_COUNT
 };
 
@@ -285,6 +286,7 @@ static const Nat g_tab[N_COUNT] = {
   [N_SET_OBJ_TGT]                      = { 0x8A7391690F5AFD81ULL, 0 },
   [N_IS_DIS_CTRL_PRESSED]              = { 0xE2587F8CBBD87B1DULL, 0 },
   [N_BLIP_ENT]                         = { 0x23F74C2FDA6E7C61ULL, 0 },  /* BLIP_ADD_FOR_ENTITY */
+  [N_SET_RANDOM_OUTFIT_VARIATION]      = { 0x283978A15512B2FEULL, 0 },  /* sets animal/ped outfit, fixes invisible peds */
 };
 
 static uint64_t g_addr[N_COUNT];
@@ -1069,6 +1071,7 @@ static void pend_tick(void) {
         uint64_t a[9] = { (uint64_t)p.h, F(x), F(y), F(z), F(0.0f), 0, 1, 0, 0 };
         int ped = (int)ocall(OL_CREATE_PED, a, 9);
         if (ped) {
+          n2(N_SET_RANDOM_OUTFIT_VARIATION, (uint32_t)ped, 1);
           uint64_t m[3] = { (uint32_t)ped, 1, 1 };
           ocall(OL_SET_ENTITY_AS_MISSION, m, 3);
           n2(N_SET_ENTITY_VISIBLE, (uint32_t)ped, 1);
@@ -1602,6 +1605,8 @@ static void model_tick(void) {
     if (!pl) return;
     if (s_mset < 4) {
       call_nat(N_SET_PLAYER_MODEL, (uint64_t[]){ (uint32_t)pl, (uint32_t)s_mhash, 0 }, 3);
+      int pp = cur_ped();
+      if (pp) n2(N_SET_RANDOM_OUTFIT_VARIATION, (uint32_t)pp, 1);
       s_mset++;
       if (s_mset >= 4) { klogf("model set %s", s_mnm[s_midx]); s_mstage = 0; s_mhash = 0; }
     }
