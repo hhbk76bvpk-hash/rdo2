@@ -1,5 +1,5 @@
 /* rdr2menu — RDR2 PS4 1.32 (CUSA03041 / CUSA08519) · GoldHEN plugin
-   61 cmd: God/Super/Weapons/Horse + Loot pickups + Animals + XP/RANK/GOLD
+   build = cowboy-menu recipe (real PS4 libs, no stubs, no libScePad)
    R1+O menu · FTP: /data/RDR2Menu/cmd.txt · /data/RDR2Menu/cmds.txt */
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,13 +9,21 @@
 #include <stddef.h>
 #include <unistd.h>
 #include <sys/stat.h>
-#include <Common.h>
+
+#if defined(__has_include)
+#  if __has_include(<Common.h>)
+#    include <Common.h>
+#  elif __has_include(<GoldHEN/Common.h>)
+#    include <GoldHEN/Common.h>
+#  endif
+#else
+#  include <Common.h>
+#endif
 
 #ifndef TEX_ICON_SYSTEM
 #define TEX_ICON_SYSTEM "cxml://psnotification/tex_icon_system"
 #endif
 #define attr_public __attribute__((visibility("default")))
-#define attr_module_hidden __attribute__((weak)) __attribute__((visibility("hidden")))
 
 #define DIR_CFG "/data/RDR2Menu"
 #define F_CMD   DIR_CFG "/cmd.txt"
@@ -24,7 +32,7 @@
 attr_public const char *g_pluginName    = "rdr2menu";
 attr_public const char *g_pluginDesc    = "RDR2 - 61 cmds + online pickups + xp/rank/gold";
 attr_public const char *g_pluginAuth    = "Unrestricted";
-attr_public uint32_t    g_pluginVersion = 0x00050100;
+attr_public uint32_t    g_pluginVersion = 0x00060100;
 
 /* ---------- online prototypes ---------- */
 void        ol_init(uint64_t base, int is_eu);
@@ -174,7 +182,7 @@ static const Nat g_tab[N_COUNT] = {
 static uint64_t g_addr[N_COUNT];
 static uint64_t g_base = 0;
 static int      g_eu = 0, g_resolved = 0;
-static uint8_t  s_scan[1 << 20];
+static uint8_t  s_scan[1 << 18];
 
 static int rd(uint64_t addr, void *buf, uint32_t len) {
   struct proc_rw rw; memset(&rw, 0, sizeof rw);
@@ -662,9 +670,11 @@ static int      ol_peds[48], ol_peds_n = 0;
 static int      ol_objs[96], ol_objs_n = 0;
 static float    PX, PY, PZ;
 static char     o_msg[96];
+static char     p_msg[96];
 
 static void ol_say(const char *t) { snprintf(o_msg, sizeof o_msg, "%s", t); }
 const char *ol_msg(void) { return o_msg; }
+const char *patches_msg(void) { return p_msg; }
 
 static inline uint64_t FB(float f) { union { float f; uint32_t u; } x; x.f = f; return (uint64_t)x.u; }
 
@@ -826,7 +836,7 @@ int ol_cmd(const char *line) {
   return 0;
 }
 
-static uint8_t s_buf[1 << 20];
+static uint8_t s_buf[1 << 18];
 void ol_init(uint64_t base, int is_eu) {
   (void)is_eu;
   ol_base = base;
@@ -859,10 +869,9 @@ void ol_init(uint64_t base, int is_eu) {
   }
 }
 
-/* ---------- command table (بدون ماكرو) ---------- */
+/* ---------- command table (static, no macros) ---------- */
 static void build_cmd_table(void) {
   static const PatchCmd t[] = {
-    /* ===== اللاعب / القوة ===== */
     { "God Mode",               0, &g_ps.god,            0 },
     { "Never Wanted",           0, &g_ps.never_wanted,   0 },
     { "Super Run",              0, &g_ps.super_run,      0 },
@@ -878,7 +887,6 @@ static void build_cmd_table(void) {
     { "Clean Player",           1, 0, act_clean },
     { "Self Kill",              1, 0, act_kill_self },
     { "Horse Bonding Max",      1, 0, act_bond },
-    /* ===== الأسلحة ===== */
     { "Infinite Ammo",          0, &g_ps.inf_ammo,       0 },
     { "One Hit Kill",           0, &g_ps.one_hit,        0 },
     { "Teleport Gun",           0, &g_ps.tp_gun,         0 },
@@ -893,12 +901,10 @@ static void build_cmd_table(void) {
     { "Dual Wield ON",          1, 0, act_dual_on },
     { "Dual Wield OFF",         1, 0, act_dual_off },
     { "Take All Weapons",       1, 0, act_take_weapons },
-    /* ===== الحصان ===== */
     { "Horse God",              0, &g_ps.h_god,          0 },
     { "Horse Infinite Stamina", 0, &g_ps.h_stamina,      0 },
     { "Horse Invisible",        0, &g_ps.h_invis,        0 },
     { "Horse Super Run",        0, &g_ps.h_run,          0 },
-    /* ===== العالم / الفلوس ===== */
     { "Freeze Time",            0, &g_ps.freeze_time,    0 },
     { "Freeze Weather",         0, &g_ps.freeze_weather, 0 },
     { "Add Money (step)",       1, 0, act_money },
@@ -912,7 +918,6 @@ static void build_cmd_table(void) {
     { "Time: Night 22:00",      1, 0, act_t_night },
     { "Time: Noon 12:00",       1, 0, act_t_noon },
     { "Time: Dawn 06:00",       1, 0, act_t_dawn },
-    /* ===== أونلاين ===== */
     { "* Loot Chest",           1, 0, ol_loot },
     { "Money Bag x1",           1, 0, ol_money1 },
     { "Money Step",             1, 0, ol_money_step },
@@ -946,35 +951,33 @@ void patches_all_off(void) {
     if (g_cmd[i].kind == 0 && g_cmd[i].flag) *g_cmd[i].flag = 0;
 }
 
-static char s_msg[96];
-const char *patches_msg(void) { return s_msg; }
 int patches_cmd(const char *line) {
   char b[96]; int a = 0, c = 0;
   snprintf(b, sizeof b, "%s", line);
   for (char *p = b; *p; p++) if (*p == '\r' || *p == '\n') *p = 0;
   if (!b[0]) return 0;
-  if (sscanf(b, "money %d", &a) == 1)   { patches_money(a);      snprintf(s_msg, sizeof s_msg, "money +$%d", a); return 1; }
-  if (sscanf(b, "weather %d", &a) == 1) { patches_weather(a);    snprintf(s_msg, sizeof s_msg, "weather %d", a); return 1; }
-  if (sscanf(b, "time %d %d", &a, &c) == 2) { patches_time(a, c); snprintf(s_msg, sizeof s_msg, "time %02d:%02d", a, c); return 1; }
-  if (sscanf(b, "honor %d", &a) == 1)   { patches_honor(a);      snprintf(s_msg, sizeof s_msg, "honor %d", a); return 1; }
-  if (!strcmp(b, "heal"))    { act_heal();         strcpy(s_msg, "heal"); return 1; }
-  if (!strcmp(b, "clean"))   { act_clean();        strcpy(s_msg, "clean"); return 1; }
-  if (!strcmp(b, "weapons")) { act_give_weapons(); strcpy(s_msg, "all weapons"); return 1; }
-  if (!strcmp(b, "ammo"))    { act_give_ammo();    strcpy(s_msg, "all ammo"); return 1; }
-  if (!strcmp(b, "upgrade")) { act_max_upgrade();  strcpy(s_msg, "max upgrade"); return 1; }
-  if (!strcmp(b, "off"))     { patches_all_off();  strcpy(s_msg, "all off"); return 1; }
-  if (!strncmp(b, "god ", 4)){ g_ps.god = atoi(b + 4) ? 1 : 0; snprintf(s_msg, sizeof s_msg, "god %d", g_ps.god); return 1; }
+  if (sscanf(b, "money %d", &a) == 1)   { patches_money(a);      snprintf(p_msg, sizeof p_msg, "money +$%d", a); return 1; }
+  if (sscanf(b, "weather %d", &a) == 1) { patches_weather(a);    snprintf(p_msg, sizeof p_msg, "weather %d", a); return 1; }
+  if (sscanf(b, "time %d %d", &a, &c) == 2) { patches_time(a, c); snprintf(p_msg, sizeof p_msg, "time %02d:%02d", a, c); return 1; }
+  if (sscanf(b, "honor %d", &a) == 1)   { patches_honor(a);      snprintf(p_msg, sizeof p_msg, "honor %d", a); return 1; }
+  if (!strcmp(b, "heal"))    { act_heal();         strcpy(p_msg, "heal"); return 1; }
+  if (!strcmp(b, "clean"))   { act_clean();        strcpy(p_msg, "clean"); return 1; }
+  if (!strcmp(b, "weapons")) { act_give_weapons(); strcpy(p_msg, "all weapons"); return 1; }
+  if (!strcmp(b, "ammo"))    { act_give_ammo();    strcpy(p_msg, "all ammo"); return 1; }
+  if (!strcmp(b, "upgrade")) { act_max_upgrade();  strcpy(p_msg, "max upgrade"); return 1; }
+  if (!strcmp(b, "off"))     { patches_all_off();  strcpy(p_msg, "all off"); return 1; }
+  if (!strncmp(b, "god ", 4)){ g_ps.god = atoi(b + 4) ? 1 : 0; snprintf(p_msg, sizeof p_msg, "god %d", g_ps.god); return 1; }
   if (!strncmp(b, "run ", 4)) {
     const char *q = b + 4;
     for (int i = 0; i < g_cmd_n; i++)
-      if (strstr(g_cmd[i].name, q)) { patches_activate(i); snprintf(s_msg, sizeof s_msg, "run: %s", g_cmd[i].name); return 1; }
-    snprintf(s_msg, sizeof s_msg, "not found: %s", q); return 1;
+      if (strstr(g_cmd[i].name, q)) { patches_activate(i); snprintf(p_msg, sizeof p_msg, "run: %s", g_cmd[i].name); return 1; }
+    snprintf(p_msg, sizeof p_msg, "not found: %s", q); return 1;
   }
-  if (ol_cmd(b)) { snprintf(s_msg, sizeof s_msg, "%s", ol_msg()); return 1; }
-  snprintf(s_msg, sizeof s_msg, "unknown: %s", b); return 1;
+  if (ol_cmd(b)) { snprintf(p_msg, sizeof p_msg, "%s", ol_msg()); return 1; }
+  snprintf(p_msg, sizeof p_msg, "unknown: %s", b); return 1;
 }
 
-/* ---------- notify / pad / menu / hook ---------- */
+/* ---------- notify ---------- */
 static void notify(const char *fmt, ...) {
   OrbisNotificationRequest req; memset(&req, 0, sizeof req);
   va_list ap; va_start(ap, fmt); vsnprintf(req.message, sizeof req.message, fmt, ap); va_end(ap);
@@ -983,39 +986,7 @@ static void notify(const char *fmt, ...) {
   sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
 }
 
-typedef int (*pad_open_t)(int, int, int, void *);
-typedef int (*pad_read_t)(int, void *);
-static pad_open_t pPadOpen = NULL;
-static pad_read_t pPadRead = NULL;
-static int g_pad = -1, g_pad_ok = 0;
-
-static int pad_init(void) {
-  if (g_pad_ok) return 1;
-  uint64_t res = 0;
-  uint32_t h = sceKernelLoadStartModule("libScePad.sprx", 0, NULL, 0, NULL, &res);
-  if ((int32_t)h < 0) return 0;
-  void *sym = NULL;
-  if (sceKernelDlsym((int32_t)h, "scePadOpen", &sym) < 0 || !sym) return 0;
-  pPadOpen = (pad_open_t)sym;
-  sym = NULL;
-  if (sceKernelDlsym((int32_t)h, "scePadReadState", &sym) < 0 || !sym) return 0;
-  pPadRead = (pad_read_t)sym;
-  if (pPadOpen) {
-    g_pad = pPadOpen(1, 0, 0, NULL);
-    if (g_pad < 0) g_pad = pPadOpen(0, 0, 0, NULL);
-  }
-  g_pad_ok = (g_pad >= 0 && pPadRead != NULL);
-  return g_pad_ok;
-}
-
-static uint32_t pad_read(void) {
-  if (!g_pad_ok) return 0;
-  uint8_t buf[0x40]; memset(buf, 0, sizeof buf);
-  if (pPadRead(g_pad, buf) < 0) return 0;
-  uint32_t b; memcpy(&b, buf, 4);
-  return b;
-}
-
+/* ---------- buttons: in-game controls only (same style as cowboy ui.c) ---------- */
 #define B_UP     0x0010u
 #define B_RIGHT  0x0020u
 #define B_DOWN   0x0040u
@@ -1026,16 +997,18 @@ static uint32_t pad_read(void) {
 #define B_CROSS  0x4000u
 
 static uint32_t read_buttons(void) {
-  if (g_pad_ok) return pad_read();
   uint32_t b = 0;
-  if (patches_ctrl_p(0x17BEC168u)) b |= B_R1;
-  if (patches_ctrl_p(0x156F7119u)) b |= B_CIRCLE;
+  if (patches_ctrl_p(0x17BEC168u)) b |= B_R1;      /* R1 */
+  if (patches_ctrl_p(0x156F7119u)) b |= B_CIRCLE;  /* O  */
   if (patches_ctrl_p(0x6319DB71u)) b |= B_UP;
   if (patches_ctrl_p(0x05CA7C52u)) b |= B_DOWN;
-  if (patches_ctrl_p(0xC7B5340Au)) b |= B_CROSS;
+  if (patches_ctrl_p(0xA65EBAB4u)) b |= B_LEFT;
+  if (patches_ctrl_p(0xDEB34313u)) b |= B_RIGHT;
+  if (patches_ctrl_p(0xC7B5340Au)) b |= B_CROSS;   /* X  */
   return b;
 }
 
+/* ---------- menu ---------- */
 static int s_open = 0, s_sel = 0, s_combo = 0;
 static uint32_t s_prev = 0;
 
@@ -1079,17 +1052,21 @@ static void cmd_poll(void) {
   if (acted) { remove(F_CMD); notify("%s", patches_msg()); }
 }
 
-static void dump_cmds(int found, int total, int pok) {
+static void dump_cmds(int found, int total) {
   mkdir(DIR_CFG, 0777);
   FILE *f = fopen(F_LIST, "w");
   if (!f) return;
+  int olf = 0;
+  for (int i = 0; i < OL_COUNT; i++) if (ol_addr[i]) olf++;
   fprintf(f, "# rdr2menu - %d cmds\n", g_cmd_n);
-  fprintf(f, "# natives=%d/%d pad=%s open=R1+Circle\n", found, total, pok ? "OK" : "NO");
+  fprintf(f, "# natives=%d/%d online=%d/%d\n", found, total, olf, OL_COUNT);
+  fprintf(f, "# controls: R1+O open | dpad nav (L1 x10) | X run/toggle | O close\n");
   for (int i = 0; i < g_cmd_n; i++)
     fprintf(f, "%02d | %s | %s\n", i + 1, g_cmd[i].name, g_cmd[i].kind ? "EXEC" : "TOGGLE");
   fclose(f);
 }
 
+/* ---------- hook ---------- */
 static Detour g_detour;
 static int g_hooked = 0, g_inited = 0;
 typedef void (*np_t)(void *);
@@ -1101,7 +1078,6 @@ static void hk_get_player_ped(void *ctx) {
   if (f) { if (f == last) return; last = f; }
   else { if ((++alt & 3) != 0) return; }
   t++;
-  if (!g_pad_ok && (t % 600) == 0) pad_init();
   menu_frame(read_buttons());
   patches_tick();
   if ((t % 30) == 0) cmd_poll();
@@ -1110,28 +1086,26 @@ static void hk_get_player_ped(void *ctx) {
 static int init_all(void) {
   if (g_inited) return 0;
   struct proc_info pi;
-  if (sys_sdk_proc_info(&pi) != 0) { notify("rdr2menu: proc_info failed"); return -1; }
+  if (sys_sdk_proc_info(&pi) != 0) return -1;
   int is_eu = !strcmp(pi.titleid, "CUSA08519");
   int is_us = !strcmp(pi.titleid, "CUSA03041");
-  if (!is_eu && !is_us) { notify("rdr2menu: titleid %s not supported", pi.titleid); return -1; }
-  if (!strstr(pi.version, "1.32")) { notify("rdr2menu: version %s (need 1.32)", pi.version); return -1; }
-  if (!pi.base_address) { notify("rdr2menu: base=0"); return -1; }
+  if (!is_eu && !is_us) return -1;
+  if (!strstr(pi.version, "1.32")) return -1;
+  if (!pi.base_address) return -1;
 
   g_inited = 1;
   build_cmd_table();
   mkdir(DIR_CFG, 0777);
   patches_init(pi.base_address, is_eu);
-  int pok = pad_init();
-  dump_cmds(patches_found(), patches_total(), pok);
-  notify("rdr2menu - %d cmds - natives %d/%d", g_cmd_n, patches_found(), patches_total());
-  notify("pad %s - hooking...", pok ? "OK" : "NO");
+  dump_cmds(patches_found(), patches_total());
+  notify("rdr2menu %d cmds - natives %d/%d", g_cmd_n, patches_found(), patches_total());
 
   uint64_t gpp = patches_get_player_ped();
   if (gpp) {
     Detour_Construct(&g_detour, DetourMode_x64);
     Detour_DetourFunction(&g_detour, gpp, (void *)hk_get_player_ped);
     g_hooked = 1;
-    notify("hook OK - R1+O = MENU");
+    notify("hook OK - R1+O = menu");
   } else {
     notify("hook FAILED - see cmds.txt");
   }
@@ -1147,13 +1121,9 @@ int32_t attr_public plugin_unload(int32_t argc, const char *argv[]) {
   return 0;
 }
 
-int32_t attr_module_hidden module_start(size_t args, const void *argp) {
-  (void)args; (void)argp;
-  init_all();
-  return 0;
-}
-int32_t attr_module_hidden module_stop(size_t args, const void *argp) {
-  (void)args; (void)argp;
+int32_t module_start(size_t argc, const void *args) { (void)argc; (void)args; init_all(); return 0; }
+int32_t module_stop(size_t argc, const void *args) {
+  (void)argc; (void)args;
   if (g_hooked) { Detour_RestoreFunction(&g_detour); Detour_Destroy(&g_detour); g_hooked = 0; }
   return 0;
 }
