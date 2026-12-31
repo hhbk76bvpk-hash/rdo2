@@ -1,67 +1,90 @@
-name: build-prx
+name: build rdr2menu
 
 on:
-  push:
-    paths-ignore:
-      - 'bin/**'
-      - '**.md'
   workflow_dispatch:
-
-permissions:
-  contents: write
-
-concurrency:
-  group: rdr2menu-${{ github.ref }}
-  cancel-in-progress: true
+  push:
+    paths:
+      - 'source/**'
+      - '.github/workflows/build.yml'
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      PS4_TOOLCHAIN: ${{ github.workspace }}/OpenOrbis/PS4Toolchain
     steps:
       - uses: actions/checkout@v4
 
-      - name: deps
-        run: sudo apt-get update && sudo apt-get install -y clang llvm lld make git curl
-
-      - name: build (cowboy recipe)
+      - name: "[1/6] tools (clang + lld)"
         run: |
-          set -o pipefail
-          bash build.sh 2>&1 | tee build.log
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y llvm lld
+          clang --version
 
-      - name: summary
-        if: always()
+      - name: "[2/6] OpenOrbis toolchain"
         run: |
-          {
-            echo "### rdr2menu build — run ${{ github.run_number }}"
-            echo '```'
-            grep -E '==>|PS4 stub libs|SceLibcInternal|NEEDED|DONE|BUILD FAILED|error' build.log 2>/dev/null || tail -n 30 build.log 2>/dev/null || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          curl -sL https://github.com/illusion0001/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.tar.gz \
+            | tar xz -C "$GITHUB_WORKSPACE"
+          echo "OO_PS4_TOOLCHAIN=$PS4_TOOLCHAIN" >> "$GITHUB_ENV"
+          ls "$PS4_TOOLCHAIN/lib" | head -20
+
+      - name: "[3/6] GoldHEN Plugins SDK (build + install + crtprx.o)"
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git
+          make -C GoldHEN_Plugins_SDK
+          make -C GoldHEN_Plugins_SDK install
+          cp GoldHEN_Plugins_SDK/build/crtprx.o "$OO_PS4_TOOLCHAIN/lib/crtprx.o"
+          ls "$OO_PS4_TOOLCHAIN/include/GoldHEN" | head -20
+
+      - name: "[4/6] base files from cowboy-menu -> source/"
+        run: |
+          set -euo pipefail
+          BASE=https://raw.githubusercontent.com/ricardoofnl/cowboy-menu/main/src
+          mkdir -p source build
+          for f in offsets.h natives.h ui.h features.h config.h outfits.h ui.c features.c config.c; do
+            if [ ! -s "source/$f" ]; then
+              echo "fetch $f"
+              curl -fsSL -o "source/$f" "$BASE/$f"
+            fi
+          done
+          # main.c of the base must NOT be compiled: rdr2menu.c already has module_start/g_base
+          rm -f source/main.c
+          ls -la source
+
+      - name: "[5/6] compile source/*.c"
+        run: |
+          set -euo pipefail
+          for c in source/*.c; do
+            o="build/$(basename "${c%.c}").o"
+            echo "CC $c"
+            clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -O2 \
+              -isysroot "$OO_PS4_TOOLCHAIN" \
+              -isystem "$OO_PS4_TOOLCHAIN/include" \
+              -I source "$c" -o "$o"
+          done
+          ls -la build
+
+      - name: "[6/6] link + create-fself -> rdr2menu.prx"
+        run: |
+          set -euo pipefail
+          ld.lld -m elf_x86_64 -pie --script "$OO_PS4_TOOLCHAIN/link.x" -e _init --eh-frame-hdr \
+            -L "$OO_PS4_TOOLCHAIN/lib" \
+            build/rdr2menu.o build/ui.o build/features.o build/config.o \
+            "$OO_PS4_TOOLCHAIN/lib/crtprx.o" \
+            -lSceLibcInternal -lkernel -lSceSysmodule -lGoldHEN_Hook \
+            -o build/rdr2menu.elf
+          "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" \
+            -in=build/rdr2menu.elf \
+            -out=build/rdr2menu.oelf \
+            --lib=rdr2menu.prx --paid 0x3800000000000011
+          mkdir -p dist
+          cp rdr2menu.prx dist/rdr2menu.prx
+          ls -la dist
 
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: build-log
-          path: |
-            build.log
-            compile.log
-            link.log
-            prx.log
-          if-no-files-found: ignore
-
-      - name: upload prx
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: rdr2menu
-          path: bin/rdr2menu.prx
-
-      - name: publish release latest
-        if: success()
-        continue-on-error: true
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: "rdr2menu.prx · build ${{ github.run_number }}"
-          files: bin/rdr2menu.prx
-          make_latest: true
+          name: rdr2menu-prx
+          path: dist/rdr2menu.prx
