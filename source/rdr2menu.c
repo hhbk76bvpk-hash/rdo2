@@ -1,6 +1,6 @@
 /* ============================================================================
    rdr2menu.c — RDR2 PS4 mod menu "rdr2menu", CUSA08519 / CUSA03041, v1.32
-   ONE file: entry + resolver + tables + pages + apply.
+   ONE file: entry + native resolver v2 + tables + pages + apply.
    ============================================================================ */
 #include <GoldHEN/Common.h>
 #include <stdint.h>
@@ -73,7 +73,7 @@ int32_t module_stop(size_t argc, const void *args) {
     return 0;
 }
 
-/* ---------- 1. hash natives ---------- */
+/* ---------- 1. hash natives + resolver v2 ---------- */
 #define H_REQUEST_MODEL                 0xFA28FE3A6246FC30ULL
 #define H_HAS_MODEL_LOADED              0x1283B8B89DD5D1B6ULL
 #define H_SET_MODEL_AS_NO_LONGER_NEEDED 0x4AD96EF928BD4F9AULL
@@ -110,62 +110,204 @@ static const uint64_t WANT[] = {
 };
 #define NWANT ((int)(sizeof WANT / sizeof WANT[0]))
 
-static struct { uint64_t h; void *p; } s_nat[NWANT + 2];
-static int      s_natn, s_scanned;
+typedef struct { uint64_t va, len; uint32_t flags; } Seg;
+#define NSEG 12
+static Seg s_seg[NSEG];
+static int s_segn;
 static uint8_t *s_img;
-static uintptr_t s_end;
+static size_t s_len;
+static struct { uint64_t h, handler, via; } s_nat[NWANT];
+static int s_scanned;
+static uint64_t s_bloom[64];
 
-static int in_img(uintptr_t p) {
-    return s_img && s_end && p >= (uintptr_t)s_img && p + 8 <= s_end;
+static int in_seg(uint64_t q, int need_exec) {
+    for (int i = 0; i < s_segn; i++) {
+        uint64_t b = (uint64_t)(uintptr_t)s_img + s_seg[i].va;
+        uint64_t e = b + s_seg[i].len;
+        if (q >= b && q + 8 <= e) {
+            if (!need_exec) return 1;
+            if (s_seg[i].flags & 1) return 1;
+        }
+    }
+    return 0;
 }
+static int in_img(uint64_t q)  { return in_seg(q, 0); }
+static int in_exec(uint64_t q) { return in_seg(q, 1); }
+
+static void *as_handler(uint64_t q) {
+    if (in_exec(q)) return (void *)(uintptr_t)q;
+    if (q && q < 0x20000000ULL) {                /* RVA stored instead of pointer */
+        uint64_t r = (uint64_t)(uintptr_t)s_img + q;
+        if (in_exec(r)) return (void *)(uintptr_t)r;
+    }
+    if (in_img(q)) {                             /* slot holding the handler */
+        uint64_t r; memcpy(&r, (void *)(uintptr_t)q, 8);
+        if (in_exec(r)) return (void *)(uintptr_t)r;
+    }
+    return 0;
+}
+static void *code_anchor(uint8_t *p, uint64_t h) {
+    (void)h;
+    if (p - 2 < s_img) return 0;
+    if (p[-2] != 0x48 || p[-1] != 0xB9) return 0;            /* mov rcx, imm64 */
+    if (p + 15 > s_img + s_len) return 0;
+    if (p[8] != 0x48 || p[9] != 0x8D || p[10] != 0x15) return 0; /* lea rdx, [rip+d] */
+    int32_t d; memcpy(&d, p + 11, 4);
+    uint64_t t = (uint64_t)(uintptr_t)(p + 15 + d);
+    if (in_exec(t)) return (void *)(uintptr_t)t;
+    if (in_img(t)) {
+        uint64_t r; memcpy(&r, (void *)(uintptr_t)t, 8);
+        if (in_exec(r)) return (void *)(uintptr_t)r;
+    }
+    return 0;
+}
+static int want_idx(uint64_t h) {
+    for (int i = 0; i < NWANT; i++) if (WANT[i] == h) return i;
+    return -1;
+}
+static void bloom_add(uint64_t h) { s_bloom[(h >> 6) & 4095] |= 1ULL << (h & 63); }
+static int  bloom_has(uint64_t h) { return (int)((s_bloom[(h >> 6) & 4095] >> (h & 63)) & 1ULL); }
 
 static void rdr2_scan(void) {
-    s_scanned = 1; s_natn = 0; s_end = 0;
-    s_img = (uint8_t *)(uintptr_t)g_base;
+    if (s_scanned) return;
+    s_scanned = 1;
+    for (int i = 0; i < NWANT; i++) { s_nat[i].h = WANT[i]; s_nat[i].handler = 0; s_nat[i].via = 0; }
+    s_segn = 0; s_img = (uint8_t *)(uintptr_t)g_base; s_len = 0;
+    memset(s_bloom, 0, sizeof s_bloom);
     if (!s_img) return;
     if (!(s_img[0] == 0x7f && s_img[1] == 'E' && s_img[2] == 'L' && s_img[3] == 'F')) return;
-    uint64_t phoff = 0, end = 0; uint16_t phent = 0, phnum = 0;
+    uint64_t phoff = 0; uint16_t phent = 0, phnum = 0;
     memcpy(&phoff, s_img + 0x20, 8);
     memcpy(&phent, s_img + 0x36, 2);
     memcpy(&phnum, s_img + 0x38, 2);
-    if (phent < 0x38 || phnum == 0 || phnum > 64) return;
-    for (uint16_t i = 0; i < phnum; i++) {
+    if (phoff > 0x100000ULL || phent < 0x38 || !phnum || phnum > 96) return;
+    for (uint16_t i = 0; i < phnum && s_segn < NSEG; i++) {
         const uint8_t *ph = s_img + phoff + (size_t)i * phent;
-        uint32_t type; uint64_t va, ms;
-        memcpy(&type, ph, 4); memcpy(&va, ph + 0x10, 8); memcpy(&ms, ph + 0x28, 8);
-        if (type == 1 && va + ms > end) end = va + ms;
+        uint32_t type, flags; uint64_t va, ms;
+        memcpy(&type, ph, 4); memcpy(&flags, ph + 4, 4);
+        memcpy(&va, ph + 0x10, 8); memcpy(&ms, ph + 0x28, 8);
+        if (type != 1 || ms == 0) continue;                     /* PT_LOAD only */
+        s_seg[s_segn].va = va; s_seg[s_segn].len = ms; s_seg[s_segn].flags = flags; s_segn++;
+        if (va + ms > s_len) s_len = (size_t)(va + ms);
     }
-    if (end < 0x1000) return;
-    size_t len = (size_t)end;
-    s_end = (uintptr_t)s_img + len;
-    for (size_t i = 0; i + 21 < len && s_natn < NWANT; i++) {
-        if (s_img[i] != 0x48 || s_img[i + 1] != 0xB9) continue;
-        if (s_img[i + 10] != 0x48 || s_img[i + 11] != 0x8D || s_img[i + 12] != 0x15) continue;
-        uint64_t h; memcpy(&h, s_img + i + 2, 8);
-        int want = 0;
-        for (int k = 0; k < NWANT; k++) if (WANT[k] == h) { want = 1; break; }
-        if (!want) continue;
-        int dup = 0;
-        for (int k = 0; k < s_natn; k++) if (s_nat[k].h == h) { dup = 1; break; }
-        if (dup) continue;
-        int32_t d; memcpy(&d, s_img + i + 13, 4);
-        uint8_t *t = s_img + i + 17 + d;
-        if (!in_img((uintptr_t)t)) continue;
-        uint64_t q; memcpy(&q, t, 8);
-        if (in_img((uintptr_t)q)) t = (uint8_t *)(uintptr_t)q;
-        s_nat[s_natn].h = h; s_nat[s_natn].p = t; s_natn++;
+    if (!s_segn || s_len < 0x1000) return;
+    for (int i = 0; i < NWANT; i++) bloom_add(WANT[i]);
+
+    for (int si = 0; si < s_segn; si++) {
+        uint64_t va = s_seg[si].va, len = s_seg[si].len;
+        if (va + len > s_len) len = s_len - va;
+        if (len < 16) continue;
+        uint8_t *b = s_img + va;
+        for (uint64_t o = 0; o + 16 <= len; o++) {
+            uint64_t v; memcpy(&v, b + o, 8);
+            if (!bloom_has(v)) continue;
+            int idx = want_idx(v);
+            if (idx < 0 || s_nat[idx].handler) continue;
+            uint8_t *p = b + o;
+            uint64_t n1; memcpy(&n1, p + 8, 8);
+            void *h = as_handler(n1); uint64_t via = 1;          /* {hash, handler} */
+            if (!h && o >= 8) {
+                uint64_t n0; memcpy(&n0, p - 8, 8);
+                h = as_handler(n0); via = 2;                     /* {handler, hash} */
+            }
+            if (!h) { h = code_anchor(p, v); via = 3; }           /* mov rcx,h ; lea rdx */
+            if (h) { s_nat[idx].handler = (uint64_t)(uintptr_t)h; s_nat[idx].via = via; }
+        }
     }
+}
+
+/* offset fallback: if the base offsets.h happens to have one of these names it is
+   used when the hash is not found (all blocks are #ifdef -> zero compile risk) */
+static uint64_t fb_off(uint64_t h) {
+    (void)h;
+#ifdef OFF_REQUEST_MODEL
+    if (h == H_REQUEST_MODEL) return OFF_REQUEST_MODEL;
+#endif
+#ifdef OFF_HAS_MODEL_LOADED
+    if (h == H_HAS_MODEL_LOADED) return OFF_HAS_MODEL_LOADED;
+#endif
+#ifdef OFF_CREATE_PED
+    if (h == H_CREATE_PED) return OFF_CREATE_PED;
+#endif
+#ifdef OFF_CREATE_VEHICLE
+    if (h == H_CREATE_VEHICLE) return OFF_CREATE_VEHICLE;
+#endif
+#ifdef OFF_DELETE_PED
+    if (h == H_DELETE_PED) return OFF_DELETE_PED;
+#endif
+#ifdef OFF_DELETE_VEHICLE
+    if (h == H_DELETE_VEHICLE) return OFF_DELETE_VEHICLE;
+#endif
+#ifdef OFF_SET_PLAYER_MODEL
+    if (h == H_SET_PLAYER_MODEL) return OFF_SET_PLAYER_MODEL;
+#endif
+#ifdef OFF_GET_ENTITY_MODEL
+    if (h == H_GET_ENTITY_MODEL) return OFF_GET_ENTITY_MODEL;
+#endif
+#ifdef OFF_GET_OFFSET_WORLD_COORDS
+    if (h == H_GET_OFFSET_WORLD_COORDS) return OFF_GET_OFFSET_WORLD_COORDS;
+#endif
+#ifdef OFF_SET_ENTITY_HEADING
+    if (h == H_SET_ENTITY_HEADING) return OFF_SET_ENTITY_HEADING;
+#endif
+#ifdef OFF_GET_ENTITY_HEADING
+    if (h == H_GET_ENTITY_HEADING) return OFF_GET_ENTITY_HEADING;
+#endif
+#ifdef OFF_SET_ENTITY_AS_MISSION_ENTITY
+    if (h == H_SET_ENTITY_AS_MISSION_ENTITY) return OFF_SET_ENTITY_AS_MISSION_ENTITY;
+#endif
+#ifdef OFF_SET_VEHICLE_ON_GROUND
+    if (h == H_SET_VEHICLE_ON_GROUND) return OFF_SET_VEHICLE_ON_GROUND;
+#endif
+#ifdef OFF_SET_PED_INTO_VEHICLE
+    if (h == H_SET_PED_INTO_VEHICLE) return OFF_SET_PED_INTO_VEHICLE;
+#endif
+#ifdef OFF_SET_PED_FLEE_ATTRIBUTES
+    if (h == H_SET_PED_FLEE_ATTRIBUTES) return OFF_SET_PED_FLEE_ATTRIBUTES;
+#endif
+#ifdef OFF_SET_PED_COMBAT_ATTRIBUTES
+    if (h == H_SET_PED_COMBAT_ATTRIBUTES) return OFF_SET_PED_COMBAT_ATTRIBUTES;
+#endif
+#ifdef OFF_DISPLAY_HUD
+    if (h == H_DISPLAY_HUD) return OFF_DISPLAY_HUD;
+#endif
+#ifdef OFF_DELETE_ALL_TRAINS
+    if (h == H_DELETE_ALL_TRAINS) return OFF_DELETE_ALL_TRAINS;
+#endif
+#ifdef OFF_SET_TRAIN_SPEED
+    if (h == H_SET_TRAIN_SPEED) return OFF_SET_TRAIN_SPEED;
+#endif
+#ifdef OFF_SET_TRAIN_CRUISE_SPEED
+    if (h == H_SET_TRAIN_CRUISE_SPEED) return OFF_SET_TRAIN_CRUISE_SPEED;
+#endif
+#ifdef OFF_GET_WAYPOINT_COORDS
+    if (h == H_GET_WAYPOINT_COORDS) return OFF_GET_WAYPOINT_COORDS;
+#endif
+#ifdef OFF__GET_WAYPOINT_COORDS
+    if (h == H_GET_WAYPOINT_COORDS) return OFF__GET_WAYPOINT_COORDS;
+#endif
+#ifdef OFF_SET_PED_CAN_RAGDOLL
+    if (h == H_SET_PED_CAN_RAGDOLL) return OFF_SET_PED_CAN_RAGDOLL;
+#endif
+    return 0;
 }
 
 static void *nat_find(uint64_t h) {
     if (!s_scanned) rdr2_scan();
-    for (int i = 0; i < s_natn; i++) if (s_nat[i].h == h) return s_nat[i].p;
+    int idx = want_idx(h);
+    if (idx >= 0) return (void *)(uintptr_t)s_nat[idx].handler;
     return 0;
 }
-static int nat_ok(uint64_t h) { return nat_find(h) != 0; }
+static void *nat_ptr(uint64_t h) {
+    void *p = nat_find(h);
+    if (p) return p;
+    uint64_t o = fb_off(h);
+    return o ? (void *)(uintptr_t)(g_base + o) : 0;
+}
+static int nat_ok(uint64_t h) { return nat_ptr(h) != 0; }
 
 static uint64_t nh(uint64_t h, const uint64_t *a, uint32_t n) {
-    void *p = nat_find(h);
+    void *p = nat_ptr(h);
     if (!p) return 0;
     uint64_t ret = 0, buf[16];
     memset(buf, 0, sizeof buf);
@@ -275,7 +417,7 @@ static SV3 t_pos(int e) {
 static SV3 t_offs(int e, float ox, float oy, float oz) {
     SV3 o; memset(&o, 0, sizeof o);
     if (!e) return o;
-    void *p = nat_find(H_GET_OFFSET_WORLD_COORDS);
+    void *p = nat_ptr(H_GET_OFFSET_WORLD_COORDS);
     if (p) {
         uint64_t buf[16]; memset(buf, 0, sizeof buf);
         buf[0] = (uint32_t)e; buf[1] = fx(ox); buf[2] = fx(oy); buf[3] = fx(oz);
@@ -356,13 +498,8 @@ static int t_spawn(const char *model, int isveh, float fwd, int dead, int tame) 
 static void t_del_last(void) {
     if (!s_last) { ui_notify("nothing spawned"); return; }
     if (t_exists(s_last)) {
-        if (s_last_veh) {
-            if (nat_ok(H_DELETE_VEHICLE)) NH1(H_DELETE_VEHICLE, (uint32_t)s_last);
-            else ui_notify("native missing: DELETE_VEHICLE");
-        } else {
-            if (nat_ok(H_DELETE_PED)) NH1(H_DELETE_PED, (uint32_t)s_last);
-            else ui_notify("native missing: DELETE_PED");
-        }
+        if (s_last_veh) { if (nat_ok(H_DELETE_VEHICLE)) NH1(H_DELETE_VEHICLE, (uint32_t)s_last); }
+        else            { if (nat_ok(H_DELETE_PED))     NH1(H_DELETE_PED,     (uint32_t)s_last); }
     }
     s_last = 0; ui_notify("deleted");
 }
@@ -377,11 +514,12 @@ static int t_horse(void) {
 }
 static int t_waypoint(float *o) {
     SV3 w; memset(&w, 0, sizeof w);
-    if (!nat_ok(H_GET_WAYPOINT_COORDS)) return 0;
+    void *wp = nat_ptr(H_GET_WAYPOINT_COORDS);
+    if (!wp) return 0;
     uint64_t buf[16]; memset(buf, 0, sizeof buf);
     buf[0] = (uint64_t)(uintptr_t)&w; buf[1] = (uint64_t)(uintptr_t)&w;
     NativeCtx ctx = {0}; ctx.ret = &w; ctx.argc = 2; ctx.args = buf;
-    ((native_fn)nat_find(H_GET_WAYPOINT_COORDS))(&ctx);
+    ((native_fn)wp)(&ctx);
     if (w.x == 0.0f && w.y == 0.0f) return 0;
     o[0] = w.x; o[1] = w.y; o[2] = w.z;
     return 1;
@@ -476,7 +614,7 @@ static const char *const PED_LIST[] = {
   "CS_MP_SHAKY","CS_MP_SHERIFFFREEMAN","CS_MP_TEDDYBROWN","CS_MP_TERRANCE",
   "CS_MP_THE_BOY","CS_MP_TRAVELLINGSALESWOMAN","CS_MP_WENT","CS_MRDEVON",
   "CS_MRLINTON","CS_MRS_SINCLAIR","CS_MRWAYNE","CS_Magnifico",
-  "CS_Meredith","CS_MeredithsMother","CS_MicahBell","CS_MicahsNemesis",
+  "CS_Meredith","CS_M MeredithsMother","CS_MicahBell","CS_MicahsNemesis",
   "CS_Mickey","CS_MrsFellows","CS_MrsLondonderry","CS_MrsWeathers",
   "CS_Mrs_Calhoun","CS_MysteriousStranger","CS_NIAL_WHELAN","CS_NILS",
   "CS_NbxDrunk","CS_NbxExecuted","CS_NbxPoliceChiefFormal","CS_NicholasTimmins",
@@ -1210,6 +1348,49 @@ static void page_coll(void) {
     ui_action("Give ALL Sets", c_all);
 }
 
+/* ---- natives diagnostics ---- */
+static void natives_count(void) {
+    if (!s_scanned) rdr2_scan();
+    int ok = 0;
+    for (int i = 0; i < NWANT; i++) if (s_nat[i].handler || fb_off(WANT[i])) ok++;
+    char m[64]; snprintf(m, sizeof m, "natives resolved: %d / %d", ok, NWANT);
+    ui_notify(m);
+}
+static void natives_dump(void) {
+    if (!s_scanned) rdr2_scan();
+    FILE *f = fopen("/data/GoldHEN/rdr2menu_natives.txt", "w");
+    if (!f) { ui_notify("dump failed (no write)"); return; }
+    fprintf(f, "rdr2menu native report\n");
+    fprintf(f, "base=0x%llx img=0x%llx len=0x%llx segs=%d\n",
+            (unsigned long long)g_base, (unsigned long long)(uintptr_t)s_img,
+            (unsigned long long)s_len, s_segn);
+    for (int i = 0; i < s_segn; i++)
+        fprintf(f, "seg%d va=0x%llx len=0x%llx flags=%u\n", i,
+                (unsigned long long)s_seg[i].va, (unsigned long long)s_seg[i].len, s_seg[i].flags);
+    int ok = 0;
+    for (int i = 0; i < NWANT; i++) {
+        uint64_t o = fb_off(WANT[i]);
+        int have = (s_nat[i].handler != 0) || (o != 0);
+        if (have) ok++;
+        fprintf(f, "%016llx  %s  via=%llu  handler=0x%llx  fb=0x%llx\n",
+                (unsigned long long)WANT[i],
+                s_nat[i].handler ? "HASH" : (o ? "OFF " : "MISS"),
+                (unsigned long long)s_nat[i].via,
+                (unsigned long long)s_nat[i].handler, (unsigned long long)o);
+    }
+    fprintf(f, "resolved %d/%d\n", ok, NWANT);
+    fclose(f);
+    char m[80]; snprintf(m, sizeof m, "report: %d/%d -> rdr2menu_natives.txt", ok, NWANT);
+    ui_notify(m);
+}
+static void natives_rescan(void) { s_scanned = 0; rdr2_scan(); natives_count(); }
+static void page_natives(void) {
+    ui_title("Natives Check");
+    ui_action("Count Resolved Natives", natives_count);
+    ui_action("Dump Report To File", natives_dump);
+    ui_action("Rescan Image", natives_rescan);
+}
+
 static void w_time(unsigned h) { nat_call(g_base, OFF_SET_CLOCK_TIME, (uint64_t[]){h, 0u, 0u}, 3); }
 static void w_morn(void) { w_time(8u);  ui_notify("Time: Morning"); }
 static void w_noon(void) { w_time(12u); ui_notify("Time: Noon"); }
@@ -1227,6 +1408,7 @@ static void page_world(void) {
     ui_action("Time: Noon", w_noon);
     ui_action("Time: Evening", w_even);
     ui_action("Time: Midnight", w_mid);
+    ui_submenu("Natives Check", page_natives);
     ui_submenu("Settings Extra", page_settings);
     ui_action("Delete Last Spawned", t_del_last);
 }
