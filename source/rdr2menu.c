@@ -1,1195 +1,873 @@
 /* ============================================================================
-   rdr2menu v5 — Red Dead Redemption 2 (PS4 1.32 / CUSA03041 · CUSA08519)
-   GoldHEN plugin, single file:
-     - 84 natives resolved by hash-anchor scan (`48 B9 <hash>` + `lea`)
-     - 61 commands: God/Super/Weapons/Horse + Loot pickups + Animals + XP/RANK/GOLD
-     - R1+O menu, pad polled via libScePad (fallback = in-game controls)
-     - FTP: /data/RDR2Menu/cmd.txt   ·   list: /data/RDR2Menu/cmds.txt
-   build: ./build.sh  ->  bin/rdr2menu-v5.prx
-   ========================================================================== */
+   rdr2menu.c  —  RDR2 PS4 mod menu "rdr2menu"  (CUSA08519 / CUSA03041, 1.32)
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdarg.h>
-#include <string.h>
+   ONE file: plugin entry + hash-native resolver + every page + per-frame apply.
+   Install: put in src/, DELETE src/main.c, Makefile TARGET := rdr2menu.prx
+   Build  : make docker   ->  dist/rdr2menu.prx
+   ============================================================================ */
+#include <GoldHEN/Common.h>
 #include <stdint.h>
-#include <unistd.h>
-#include <sys/stat.h>
+#include <stdio.h>
+#include <string.h>
+#include "offsets.h"
+#include "natives.h"
+#include "ui.h"
+#include "features.h"
+#include "config.h"
 
-#include <orbis/libkernel.h>
-
-#if defined(__has_include)
-#  if __has_include(<Common.h>)
-#    include <Common.h>
-#  elif __has_include(<common.h>)
-#    include <common.h>
-#  endif
-#else
-#  include <Common.h>
+/* ==========================================================================
+   0. plugin entry  (was src/main.c)
+   ========================================================================== */
+#ifndef attr_public
+#define attr_public __attribute__((visibility("default")))
 #endif
 
-#define TEX_ICON_SYSTEM "cxml://psnotification/tex_icon_system"
-#define attr_public __attribute__((visibility("default")))
-#define attr_module_hidden __attribute__((weak)) __attribute__((visibility("hidden")))
-
-#define DIR_CFG "/data/RDR2Menu"
-#define F_CMD   DIR_CFG "/cmd.txt"
-#define F_LIST  DIR_CFG "/cmds.txt"
-
 attr_public const char *g_pluginName    = "rdr2menu";
-attr_public const char *g_pluginDesc    = "RDR2 v5 - 61 cmds + online pickups + xp/rank/gold";
-attr_public const char *g_pluginAuth    = "Unrestricted";
-attr_public uint32_t    g_pluginVersion = 0x00050000;
+attr_public const char *g_pluginDesc    = "rdr2 mod menu";
+attr_public const char *g_pluginAuth    = "ricardoofnl";
+attr_public uint32_t    g_pluginVersion = 0x00000100;
+
+uint64_t g_base = 0;
+
+static void rdr2_apply(uint64_t base);
+static void rdr2_root(void);
+static void ini_load(void);
+static void rdr2_scan(void);
+
+static Detour   g_detour;
+static int      g_hooked = 0;
+static unsigned g_lastFrame = 0;
+
+typedef void (*get_player_ped_t)(NativeCtx *);
+
+static void hk_tick(NativeCtx *ctx) {
+    Detour_Stub(&g_detour, get_player_ped_t, ctx);
+    unsigned f = (unsigned)nat_call(g_base, OFF_GET_FRAME_COUNT, 0, 0);
+    if (f == g_lastFrame) return;
+    g_lastFrame = f;
+
+    ui_toggle_open_with_r1_o();
+    if (ui_is_open()) ui_tick();
+    features_apply_all(g_base);
+    rdr2_apply(g_base);
+}
+
+int32_t module_start(size_t argc, const void *args) {
+    (void)argc; (void)args;
+    struct proc_info pi;
+    if (sys_sdk_proc_info(&pi) != 0) return 0;
+    if (strcmp(pi.titleid, GAME_TITLEID) != 0 &&
+        strcmp(pi.titleid, GAME_TITLEID_US) != 0) return 0;
+    if (strcmp(pi.version, GAME_VERSION) != 0 &&
+        strcmp(pi.version, "0" GAME_VERSION) != 0) return 0;
+    if (pi.base_address == 0) return 0;
+
+    g_base = pi.base_address;
+    ui_set_root(rdr2_root);
+    config_load();
+    ini_load();
+    rdr2_scan();          /* one pass, wanted hashes only */
+
+    Detour_Construct(&g_detour, DetourMode_x64);
+    Detour_DetourFunction(&g_detour, g_base + OFF_GET_PLAYER_PED, (void *)hk_tick);
+    g_hooked = 1;
+    return 0;
+}
+
+int32_t module_stop(size_t argc, const void *args) {
+    (void)argc; (void)args;
+    if (g_hooked) {
+        Detour_RestoreFunction(&g_detour);
+        Detour_Destroy(&g_detour);
+        g_hooked = 0;
+    }
+    return 0;
+}
 
 /* ==========================================================================
-   0) online API prototypes (implemented in section 3)
+   1. hash-native resolver (wanted-list, one eboot pass, cached)
    ========================================================================== */
-void        ol_init(uint64_t base, int is_eu);
-void        ol_tick(void);
-int         ol_cmd(const char *line);
-const char *ol_msg(void);
-extern int  ol_rain_on, ol_xploop_on, ol_xpstat_on;
-void ol_loot(void); void ol_money1(void); void ol_money_step(void);
-void ol_deer(void); void ol_bear(void); void ol_cougar(void); void ol_elk(void);
-void ol_kill_all(void); void ol_clear(void);
-void ol_xp_big(void); void ol_rank_add(void); void ol_gold_stat(void);
+#define H_REQUEST_MODEL                 0xFA28FE3A6246FC30ULL
+#define H_HAS_MODEL_LOADED              0x1283B8B89DD5D1B6ULL
+#define H_SET_MODEL_AS_NO_LONGER_NEEDED 0x4AD96EF928BD4F9AULL
+#define H_CREATE_PED                    0xD49F9B0955C367DEULL
+#define H_DELETE_PED                    0xCC0EF140F99365C5ULL
+#define H_CREATE_VEHICLE                0xAF35D0D2583051B0ULL
+#define H_DELETE_VEHICLE                0xE20A909D8C4A70F8ULL
+#define H_SET_VEHICLE_ON_GROUND         0x7263332501E07F52ULL
+#define H_SET_ENTITY_HEADING            0xCF2B9C0645C4651BULL
+#define H_GET_ENTITY_HEADING            0xC230DD956E2F5507ULL
+#define H_SET_PLAYER_MODEL              0xED40380076A31506ULL
+#define H_GET_ENTITY_MODEL              0xDA76A9F39210D365ULL
+#define H_GET_OFFSET_WORLD_COORDS       0x1899F328B0E12848ULL
+#define H_SET_PED_CAN_RAGDOLL           0xB128377056A54E2AULL
+#define H_SET_PED_FLEE_ATTRIBUTES       0x70A2D1137C8ED7C9ULL
+#define H_SET_PED_COMBAT_ATTRIBUTES     0x9F7794730795E019ULL
+#define H_SET_PED_INTO_VEHICLE          0xF75B0D629E1C063DULL
+#define H_SET_ENTITY_AS_MISSION_ENTITY  0xDC19C288082E586EULL
+#define H_DISPLAY_HUD                   0xD63FE3AF9FB3D53FULL
+#define H_DELETE_ALL_TRAINS             0xA3120A1385F17FF7ULL
+#define H_SET_TRAIN_SPEED               0xDFBA6BBFF7CCAFBBULL
+#define H_SET_TRAIN_CRUISE_SPEED        0x01021EB2E96B793CULL
+#define H_GET_WAYPOINT_COORDS           0x29B30D07C3F7873BULL
+
+static const uint64_t WANT[] = {
+    H_REQUEST_MODEL, H_HAS_MODEL_LOADED, H_SET_MODEL_AS_NO_LONGER_NEEDED,
+    H_CREATE_PED, H_DELETE_PED, H_CREATE_VEHICLE, H_DELETE_VEHICLE,
+    H_SET_VEHICLE_ON_GROUND, H_SET_ENTITY_HEADING, H_GET_ENTITY_HEADING,
+    H_SET_PLAYER_MODEL, H_GET_ENTITY_MODEL, H_GET_OFFSET_WORLD_COORDS,
+    H_SET_PED_CAN_RAGDOLL, H_SET_PED_FLEE_ATTRIBUTES, H_SET_PED_COMBAT_ATTRIBUTES,
+    H_SET_PED_INTO_VEHICLE, H_SET_ENTITY_AS_MISSION_ENTITY, H_DISPLAY_HUD,
+    H_DELETE_ALL_TRAINS, H_SET_TRAIN_SPEED, H_SET_TRAIN_CRUISE_SPEED,
+    H_GET_WAYPOINT_COORDS,
+};
+#define NWANT ((int)(sizeof WANT / sizeof WANT[0]))
+
+static struct { uint64_t h; void *p; } s_nat[NWANT + 2];
+static int      s_natn;
+static int      s_scanned;
+static uint8_t *s_img;
+static uintptr_t s_end;
+
+static int in_img(uintptr_t p) {
+    return s_img && s_end && p >= (uintptr_t)s_img && p + 8 <= s_end;
+}
+
+static void rdr2_scan(void) {
+    s_scanned = 1; s_natn = 0;
+    s_img = (uint8_t *)(uintptr_t)g_base; s_end = 0;
+    if (!s_img) return;
+    /* only ever scan a real ELF image; anything else -> no hash natives, no wild reads */
+    if (!(s_img[0] == 0x7f && s_img[1] == 'E' && s_img[2] == 'L' && s_img[3] == 'F')) return;
+
+    uint64_t phoff = 0, end = 0; uint16_t phent = 0, phnum = 0;
+    memcpy(&phoff, s_img + 0x20, 8);
+    memcpy(&phent, s_img + 0x36, 2);
+    memcpy(&phnum, s_img + 0x38, 2);
+    if (phent < 0x38 || phnum == 0 || phnum > 64) return;
+    for (uint16_t i = 0; i < phnum; i++) {
+        const uint8_t *ph = s_img + phoff + (size_t)i * phent;
+        uint32_t type; uint64_t va, ms;
+        memcpy(&type, ph, 4); memcpy(&va, ph + 0x10, 8); memcpy(&ms, ph + 0x28, 8);
+        if (type == 1 && va + ms > end) end = va + ms;
+    }
+    if (end < 0x1000) return;
+    size_t len = (size_t)end;
+    s_end = (uintptr_t)s_img + len;
+
+    for (size_t i = 0; i + 21 < len && s_natn < NWANT; i++) {
+        if (s_img[i] != 0x48 || s_img[i + 1] != 0xB9) continue;
+        if (s_img[i + 10] != 0x48 || s_img[i + 11] != 0x8D || s_img[i + 12] != 0x15) continue;
+        uint64_t h; memcpy(&h, s_img + i + 2, 8);
+        int want = 0;
+        for (int k = 0; k < NWANT; k++) if (WANT[k] == h) { want = 1; break; }
+        if (!want) continue;
+        int dup = 0;
+        for (int k = 0; k < s_natn; k++) if (s_nat[k].h == h) { dup = 1; break; }
+        if (dup) continue;
+        int32_t d; memcpy(&d, s_img + i + 13, 4);
+        uint8_t *t = s_img + i + 17 + d;
+        if (!in_img((uintptr_t)t)) continue;
+        uint64_t q; memcpy(&q, t, 8);
+        if (in_img((uintptr_t)q)) t = (uint8_t *)(uintptr_t)q;   /* slot -> handler */
+        s_nat[s_natn].h = h; s_nat[s_natn].p = t; s_natn++;
+    }
+}
+
+static void *nat_find(uint64_t h) {
+    if (!s_scanned) rdr2_scan();
+    for (int i = 0; i < s_natn; i++) if (s_nat[i].h == h) return s_nat[i].p;
+    return 0;
+}
+static int nat_ok(uint64_t h) { return nat_find(h) != 0; }
+
+static uint64_t nh(uint64_t h, const uint64_t *a, uint32_t n) {
+    void *p = nat_find(h);
+    if (!p) return 0;
+    uint64_t ret = 0, buf[16];
+    memset(buf, 0, sizeof buf);
+    for (uint32_t i = 0; i < n && i < 16; i++) buf[i] = a[i];
+    NativeCtx ctx = {0};
+    ctx.ret = &ret; ctx.argc = n; ctx.args = buf;
+    ((native_fn)p)(&ctx);
+    return ret;
+}
+#define NH1(h,a)                 nh((h), (uint64_t[]){(a)}, 1)
+#define NH2(h,a,b)               nh((h), (uint64_t[]){(a),(b)}, 2)
+#define NH3(h,a,b,c)             nh((h), (uint64_t[]){(a),(b),(c)}, 3)
+#define NH9(h,a,b,c,d,e,f,g,i,j) nh((h), (uint64_t[]){(a),(b),(c),(d),(e),(f),(g),(i),(j)}, 9)
 
 /* ==========================================================================
-   1) patch state + command table types
+   2. state + /data/GoldHEN/rdr2menu.ini
    ========================================================================== */
 typedef struct {
-  int god, never_wanted, super_run, super_swim, super_jump, invisible, slow_mo;
-  int inf_stamina, inf_deadeye, ignore, no_satchel;
-  int inf_ammo, one_hit, tp_gun, rapid_fire, accuracy, explosive;
-  int h_god, h_stamina, h_invis, h_run;
-  int freeze_time, freeze_weather;
-  int weather, hour, minute, money_sel, honor;
-} PatchState;
+    int no_ragdoll, anti_lasso, cores, overcores, hide_hud, drunk,
+        noclip, noclip_speed,
+        inv_clip, fire_bullets, lightning_bullets,
+        flaming_hooves, horse_clean, horse_cores,
+        spawn_dead, tame_spawn, mount_on_spawn, inv_veh, auto_wp;
+} TState;
+static TState T;
 
-typedef struct { const char *name; unsigned char kind; int *flag; void (*run)(void); } PatchCmd;
-PatchState g_ps = { .weather = 0, .hour = 22, .minute = 0, .money_sel = 2 };
-PatchCmd   g_cmd[96];
-int        g_cmd_n = 0;
+static struct { const char *k; int *p; } TKV[] = {
+    {"no_ragdoll", &T.no_ragdoll}, {"anti_lasso", &T.anti_lasso},
+    {"cores", &T.cores}, {"overcores", &T.overcores}, {"hide_hud", &T.hide_hud},
+    {"drunk", &T.drunk}, {"noclip", &T.noclip}, {"noclip_speed", &T.noclip_speed},
+    {"inv_clip", &T.inv_clip}, {"fire_bullets", &T.fire_bullets},
+    {"lightning_bullets", &T.lightning_bullets}, {"flaming_hooves", &T.flaming_hooves},
+    {"horse_clean", &T.horse_clean}, {"horse_cores", &T.horse_cores},
+    {"spawn_dead", &T.spawn_dead}, {"tame_spawn", &T.tame_spawn},
+    {"mount_on_spawn", &T.mount_on_spawn}, {"inv_veh", &T.inv_veh},
+    {"auto_wp", &T.auto_wp},
+};
+#define INI_PATH "/data/GoldHEN/rdr2menu.ini"
+
+static void ini_save(void) {
+    FILE *f = fopen(INI_PATH, "w");
+    if (!f) { ui_notify("save failed (no write access)"); return; }
+    for (unsigned i = 0; i < sizeof TKV / sizeof TKV[0]; i++)
+        fprintf(f, "%s=%d\n", TKV[i].k, *TKV[i].p);
+    fclose(f);
+    ui_notify("rdr2menu settings saved");
+}
+static void ini_load(void) {
+    if (T.noclip_speed < 1) T.noclip_speed = 3;
+    FILE *f = fopen(INI_PATH, "r");
+    if (!f) return;
+    char ln[128], k[64]; int v;
+    while (fgets(ln, sizeof ln, f)) {
+        if (sscanf(ln, "%63[^=]=%d", k, &v) != 2) continue;
+        for (unsigned i = 0; i < sizeof TKV / sizeof TKV[0]; i++)
+            if (!strcmp(k, TKV[i].k)) *TKV[i].p = v;
+    }
+    fclose(f);
+    if (T.noclip_speed < 1)  T.noclip_speed = 1;
+    if (T.noclip_speed > 10) T.noclip_speed = 10;
+}
+static void ini_del(void) { remove(INI_PATH); ui_notify("rdr2menu config deleted"); }
 
 /* ==========================================================================
-   2) native call machinery — anchor scan for hash + resolve function pointer
+   3. helpers
    ========================================================================== */
-typedef struct { void *ret; uint32_t argc; uint32_t pad; void *args; } NativeCtx;
-typedef void (*native_fn)(NativeCtx *);
+static inline uint64_t fx(float f) { union { float f; uint32_t u; } x; x.f = f; return (uint64_t)x.u; }
+static inline float    uf(uint64_t r) { union { float f; uint32_t u; } x; x.u = (uint32_t)r; return x.f; }
+typedef struct { float x; uint32_t a; float y; uint32_t b; float z; uint32_t c; } SV3;
 
-enum {
-  N_GET_FRAME_COUNT, N_GET_PLAYER_PED, N_PLAYER_ID, N_PLAYER_PED_ID, N_DOES_ENTITY_EXIST,
-  N_SET_ENTITY_INVINCIBLE, N_SET_ENTITY_CAN_BE_DAMAGED, N_SET_ENTITY_PROOFS,
-  N_SET_ENTITY_HEALTH, N_GET_ENTITY_MAX_HEALTH, N_SET_PED_RESET_FLAG,
-  N_SET_PLAYER_INVINCIBLE, N_SET_EVERYONE_IGNORE_PLAYER, N_SET_MAX_WANTED_LEVEL,
-  N_SET_DISABLE_PLAYER_WANTED_LEVEL, N_SET_LAW_DISABLED, N_CLEAR_PLAYER_WANTED_LEVEL,
-  N_CLEAR_WANTED_SCORE, N_CLEAR_PLAYER_PAST_CRIMES, N_APPLY_FORCE_TO_ENTITY,
-  N_IS_PED_RAGDOLL, N_IS_PED_RUNNING, N_IS_PED_SPRINTING, N_SET_SWIM_MULTIPLIER,
-  N_SET_SUPER_JUMP, N_SET_ENTITY_VISIBLE, N_SET_ENTITY_ALPHA, N_RESET_ENTITY_ALPHA,
-  N_SET_ENTITY_COORDS, N_SET_TIME_SCALE, N_MODIFY_INFINITE_TRAIL_VISION,
-  N_SET_ATTRIBUTE_CORE_VALUE, N_RESTORE_PLAYER_STAMINA, N_SPECIAL_ABILITY_RESTORE,
-  N_SET_PED_INFINITE_AMMO_CLIP, N_SET_PED_INFINITE_AMMO, N_SET_PLAYER_WEAPON_DAMAGE_MODIFIER,
-  N_SET_PED_SHOOT_RATE, N_SET_PED_FIRING_PATTERN, N_SET_PLAYER_TOTAL_ACCURACY_MODIFIER,
-  N_SET_PED_ACCURACY, N_ADD_OWNED_EXPLOSION, N_GET_PED_LAST_WEAPON_IMPACT_COORD,
-  N_IS_PED_ON_MOUNT, N_GET_MOUNT, N_GET_SADDLE_HORSE, N_SET_MOUNT_BONDING_LEVEL,
-  N_PAUSE_CLOCK, N_SET_CLOCK_TIME, N_SET_WEATHER_TYPE, N_SET_CURR_WEATHER_STATE,
-  N_SET_WEATHER_TYPE_FROZEN, N_MONEY_INCREMENT, N_MONEY_GET, N_MONEY_DECREMENT,
-  N_STAT_ID_SET_INT, N_GIVE_WEAPON_TO_PED, N_SET_PED_AMMO, N_ENABLE_ALL_SPECIAL_AMMO,
-  N_GET_PED_AMMO_TYPE, N_SET_PED_AMMO_BY_TYPE, N_GIVE_WEAPON_COMPONENT,
-  N_SET_CURRENT_PED_WEAPON, N_REMOVE_ALL_PED_WEAPONS, N_SET_ALLOW_DUAL_WIELD,
-  N_GET_BEST_PED_WEAPON, N_CLEAR_PED_ENV_DIRT, N_CLEAR_PED_BLOOD_DAMAGE,
-  N_CLEAR_PED_BLOOD_DAMAGE_BY_ZONE, N_CLEAR_PED_BLOOD_DAMAGE_FACIAL,
-  N_CLEAR_PED_DAMAGE_DECAL_BY_ZONE, N_CLEAR_PED_WETNESS, N_SET_PED_DIRT_CLEANED,
-  N_SET_PED_DAMAGE_CLEANLINESS, N_IS_META_PED_USING_COMPONENT, N_REMOVE_TAG_FROM_META_PED,
-  N_UPDATE_PED_VARIATION, N_SET_ACTIVE_META_PED_COMPONENTS_UPDATED,
-  N_IS_CONTROL_PRESSED, N_IS_DISABLED_CONTROL_JUST_PRESSED, N_DISABLE_CONTROL_ACTION,
-  N_SET_INPUT_EXCLUSIVE, N_COUNT
-};
+static float t_sin(float deg) { float r = deg * 0.01745329252f, q = r * r;
+    return r * (1.0f - q / 6.0f + q * q / 120.0f - q * q * q / 5040.0f); }
+static float t_cos(float deg) { float r = deg * 0.01745329252f, q = r * r;
+    return 1.0f - q / 2.0f + q * q / 24.0f - q * q * q / 720.0f; }
 
-typedef struct { uint64_t hash; uint32_t eu; } Nat;
-static const Nat g_tab[N_COUNT] = {
-  [N_GET_FRAME_COUNT]                  = { 0x77DFA958FCF100C1ULL, 0x1f7f9a0 },
-  [N_GET_PLAYER_PED]                   = { 0x275F255ED201B937ULL, 0x21b9140 },
-  [N_PLAYER_ID]                        = { 0x217E9DC48139933DULL, 0x21bdaa0 },
-  [N_PLAYER_PED_ID]                    = { 0x096275889B8E0EE0ULL, 0x21bdac0 },
-  [N_DOES_ENTITY_EXIST]                = { 0xd42bd6eb2e0f1677ULL, 0x1e5a450 },
-  [N_SET_ENTITY_INVINCIBLE]            = { 0xA5C38736C426FCB8ULL, 0x1e635f0 },
-  [N_SET_ENTITY_CAN_BE_DAMAGED]        = { 0x0D06D522B90E861FULL, 0x1e63140 },
-  [N_SET_ENTITY_PROOFS]                = { 0xFAEE099C6F890BB8ULL, 0x1e63e90 },
-  [N_SET_ENTITY_HEALTH]                = { 0xAC2767ED8BDFAB15ULL, 0x1e635d0 },
-  [N_GET_ENTITY_MAX_HEALTH]            = { 0x15D757606D170C3CULL, 0x1e5baa0 },
-  [N_SET_PED_RESET_FLAG]               = { 0xc1e8a365bf3b29f2ULL, 0x2131fb0 },
-  [N_SET_PLAYER_INVINCIBLE]            = { 0xFEBEEBC9CBDF4B12ULL, 0x21be1c0 },
-  [N_SET_EVERYONE_IGNORE_PLAYER]       = { 0x34630A768925B852ULL, 0x21b9be0 },
-  [N_SET_MAX_WANTED_LEVEL]             = { 0x28A4BD2CEE236E19ULL, 0x21b98c0 },
-  [N_SET_DISABLE_PLAYER_WANTED_LEVEL]  = { 0x8674D138391FFB1BULL, 0x21ba730 },
-  [N_SET_LAW_DISABLED]                 = { 0x8DE82BC774F3B862ULL, 0x1f2e220 },
-  [N_CLEAR_PLAYER_WANTED_LEVEL]        = { 0x4E4B996C928C7AA6ULL, 0x21b9740 },
-  [N_CLEAR_WANTED_SCORE]               = { 0x062B4A4A3396351DULL, 0x1f2dec0 },
-  [N_CLEAR_PLAYER_PAST_CRIMES]         = { 0xBCC6DC59E32A2BDCULL, 0x1f30d00 },
-  [N_APPLY_FORCE_TO_ENTITY]            = { 0xF15E8F5D333F09C4ULL, 0x1e620b0 },
-  [N_IS_PED_RAGDOLL]                   = { 0x47E4E977581C5B55ULL, 0x2129130 },
-  [N_IS_PED_RUNNING]                   = { 0xC5286FFC176F28A2ULL, 0x22f2430 },
-  [N_IS_PED_SPRINTING]                 = { 0x57E457CD2C0FC168ULL, 0x22f2560 },
-  [N_SET_SWIM_MULTIPLIER]              = { 0xBFCEABDE34DA5085ULL, 0x21bf1d0 },
-  [N_SET_SUPER_JUMP]                   = { 0xB3E9BE963F10C445ULL, 0x1f83e30 },
-  [N_SET_ENTITY_VISIBLE]               = { 0x1794B4FCC84D812FULL, 0x1e640f0 },
-  [N_SET_ENTITY_ALPHA]                 = { 0x0DF7692B1D9E7BA7ULL, 0x1e645c0 },
-  [N_RESET_ENTITY_ALPHA]               = { 0x744B9EF44779D9ABULL, 0x1e64770 },
-  [N_SET_ENTITY_COORDS]                = { 0x06843DA7060A026BULL, 0x1e63470 },
-  [N_SET_TIME_SCALE]                   = { 0x9682AF6050854856ULL, 0x1f7e6d0 },
-  [N_MODIFY_INFINITE_TRAIL_VISION]     = { 0x28A13BF6B05C3D83ULL, 0x21bfa20 },
-  [N_SET_ATTRIBUTE_CORE_VALUE]         = { 0xC6258F41D86676E0ULL, 0x1d5e630 },
-  [N_RESTORE_PLAYER_STAMINA]           = { 0xC41F4B6E23FE6A4AULL, 0x21bbfd0 },
-  [N_SPECIAL_ABILITY_RESTORE]          = { 0x51345AE20F22C261ULL, 0x21bfc50 },
-  [N_SET_PED_INFINITE_AMMO_CLIP]       = { 0xFBAA1E06B6BCA741ULL, 0x23f4f50 },
-  [N_SET_PED_INFINITE_AMMO]            = { 0x3EDCB0505123623BULL, 0x23f4f30 },
-  [N_SET_PLAYER_WEAPON_DAMAGE_MODIFIER]= { 0x94D529F7B73D7A85ULL, 0x21c2c60 },
-  [N_SET_PED_SHOOT_RATE]               = { 0x614DA022990752DCULL, 0x2120150 },
-  [N_SET_PED_FIRING_PATTERN]           = { 0x9AC577F5A12AD8A9ULL, 0x211fd60 },
-  [N_SET_PLAYER_TOTAL_ACCURACY_MODIFIER]={ 0x967FF5BC0CFE6D26ULL, 0x21c3f20 },
-  [N_SET_PED_ACCURACY]                 = { 0x7AEFB85C1D49DEB6ULL, 0x21127e0 },
-  [N_ADD_OWNED_EXPLOSION]              = { 0xD84A917A64D4D016ULL, 0x1e78f20 },
-  [N_GET_PED_LAST_WEAPON_IMPACT_COORD] = { 0x6C4D0409BA1A2BC2ULL, 0x23f8460 },
-  [N_IS_PED_ON_MOUNT]                  = { 0x460BC76A0E10655EULL, 0x2114860 },
-  [N_GET_MOUNT]                        = { 0xE7E11B8DCBED1058ULL, 0x2114a20 },
-  [N_GET_SADDLE_HORSE]                 = { 0xB48050D326E9A2F3ULL, 0x21c2660 },
-  [N_SET_MOUNT_BONDING_LEVEL]          = { 0xA69899995997A63BULL, 0x2115e40 },
-  [N_PAUSE_CLOCK]                      = { 0x4D1A590C92BF377EULL, 0x1dc8910 },
-  [N_SET_CLOCK_TIME]                   = { 0x3A52C59FFB2DEED8ULL, 0x1dc8830 },
-  [N_SET_WEATHER_TYPE]                 = { 0x59174F1AFE095B5AULL, 0x1f7edf0 },
-  [N_SET_CURR_WEATHER_STATE]           = { 0xFA3E3CA8A1DE6D5DULL, 0x1f7f0b0 },
-  [N_SET_WEATHER_TYPE_FROZEN]          = { 0xD74ACDF7DB8114AFULL, 0x1f7f140 },
-  [N_MONEY_INCREMENT]                  = { 0xBC3422DC91667621ULL, 0x1f8c1c0 },
-  [N_MONEY_GET]                        = { 0x0C02DABFA3B98176ULL, 0x1f8c120 },
-  [N_MONEY_DECREMENT]                  = { 0x466BC8769CF26A7AULL, 0x1f8c150 },
-  [N_STAT_ID_SET_INT]                  = { 0xA4DDF5DF95E65EEEULL, 0x221b990 },
-  [N_GIVE_WEAPON_TO_PED]               = { 0x5E3BDDBCB83F3D84ULL, 0x23f5990 },
-  [N_SET_PED_AMMO]                     = { 0x14E56BC5B5DB6A19ULL, 0x23f4a30 },
-  [N_ENABLE_ALL_SPECIAL_AMMO]          = { 0x404514D231DB27A0ULL, 0x23fd730 },
-  [N_GET_PED_AMMO_TYPE]                = { 0x7FEAD38B326B9F74ULL, 0x23f5630 },
-  [N_SET_PED_AMMO_BY_TYPE]             = { 0x5FD1E1F011E76D7EULL, 0x23f54b0 },
-  [N_GIVE_WEAPON_COMPONENT]            = { 0x74C9090FDD1BB48EULL, 0x23fa620 },
-  [N_SET_CURRENT_PED_WEAPON]           = { 0xADF692B254977C0CULL, 0x23f5d50 },
-  [N_REMOVE_ALL_PED_WEAPONS]           = { 0xF25DF915FA38C5F3ULL, 0x23f7b50 },
-  [N_SET_ALLOW_DUAL_WIELD]             = { 0x83B8D50EB9446BBAULL, 0x23fbc80 },
-  [N_GET_BEST_PED_WEAPON]              = { 0x8483E98E8B888AE2ULL, 0x23f66d0 },
-  [N_CLEAR_PED_ENV_DIRT]               = { 0x6585D955A68452A5ULL, 0x212dba0 },
-  [N_CLEAR_PED_BLOOD_DAMAGE]           = { 0x8FE22675A5A45817ULL, 0x212c970 },
-  [N_CLEAR_PED_BLOOD_DAMAGE_BY_ZONE]   = { 0x56E3B78C5408D9F4ULL, 0x212ca00 },
-  [N_CLEAR_PED_BLOOD_DAMAGE_FACIAL]    = { 0x7F5D88333EE8A86FULL, 0x212cd10 },
-  [N_CLEAR_PED_DAMAGE_DECAL_BY_ZONE]   = { 0x523C79AEEFCC4A2AULL, 0x212cb40 },
-  [N_CLEAR_PED_WETNESS]                = { 0x9C720776DAA43E7EULL, 0x212d3b0 },
-  [N_SET_PED_DIRT_CLEANED]             = { 0xE3144B932DFDFF65ULL, 0x2139ef0 },
-  [N_SET_PED_DAMAGE_CLEANLINESS]       = { 0x7528720101A807A5ULL, 0x2117570 },
-  [N_IS_META_PED_USING_COMPONENT]      = { 0xFB4891BD7578CDC1ULL, 0x21455e0 },
-  [N_REMOVE_TAG_FROM_META_PED]         = { 0xD710A5007C2AC539ULL, 0x2145a60 },
-  [N_UPDATE_PED_VARIATION]             = { 0xCC8CA3E88256E58FULL, 0x2146070 },
-  [N_SET_ACTIVE_META_PED_COMPONENTS_UPDATED] = { 0xAAB86462966168CEULL, 0x214e040 },
-  [N_IS_CONTROL_PRESSED]               = { 0xF3A21BCD95725A4AULL, 0x2040610 },
-  [N_IS_DISABLED_CONTROL_JUST_PRESSED] = { 0x91AEF906BCA88877ULL, 0x2040a50 },
-  [N_DISABLE_CONTROL_ACTION]           = { 0xFE99B66D079CF6BCULL, 0x20418a0 },
-  [N_SET_INPUT_EXCLUSIVE]              = { 0xEDE476E5EE29EDB1ULL, 0x20416b0 },
-};
-
-static uint64_t g_addr[N_COUNT];
-static uint64_t g_base = 0;
-static int      g_eu = 0, g_resolved = 0;
-static uint8_t  s_scan[1 << 20];
-
-static int rd(uint64_t addr, void *buf, uint32_t len) {
-  struct proc_rw rw; memset(&rw, 0, sizeof rw);
-  rw.address = addr; rw.data = buf; rw.length = len; rw.write_flags = 0;
-  return sys_sdk_proc_rw(&rw);
+static int t_player(void) { return (int)nat_call(g_base, OFF_PLAYER_ID, 0, 0); }
+static int t_ped(void) {
+    int p = (int)nat_call(g_base, OFF_PLAYER_PED_ID, 0, 0);
+    if (!p) p = (int)nat_call(g_base, OFF_GET_PLAYER_PED, (uint64_t[]){0xFF}, 1);
+    return p;
 }
-static int slot_of(uint64_t h) {
-  for (int i = 0; i < N_COUNT; i++) if (g_tab[i].hash == h) return i;
-  return -1;
+static uint32_t j32(const char *s) {
+    uint32_t h = 0;
+    for (; *s; s++) { uint8_t c = (uint8_t)*s; if (c >= 'A' && c <= 'Z') c += 32;
+        h += c; h += h << 10; h ^= h >> 6; }
+    h += h << 3; h ^= h >> 11; h += h << 15;
+    return h;
 }
-static inline uint64_t F(float f) { union { float f; uint32_t u; } x; x.f = f; return (uint64_t)x.u; }
-
-static uint64_t call_nat(int id, const uint64_t *a, uint32_t n) {
-  uint64_t ret = 0, buf[16];
-  if (id < 0 || id >= N_COUNT || !g_addr[id]) return 0;
-  memset(buf, 0, sizeof buf);
-  for (uint32_t i = 0; i < n && i < 16; i++) buf[i] = a[i];
-  NativeCtx ctx; ctx.ret = &ret; ctx.argc = n; ctx.pad = 0; ctx.args = buf;
-  ((native_fn)(uintptr_t)g_addr[id])(&ctx);
-  return ret;
+static int t_exists(int e) {
+    return e && (int)nat_call(g_base, OFF_DOES_ENTITY_EXIST, (uint64_t[]){(uint32_t)e}, 1);
 }
-static inline uint64_t n0(int id) { return call_nat(id, 0, 0); }
-static inline uint64_t n1(int id, uint64_t a) { uint64_t s[1] = { a }; return call_nat(id, s, 1); }
-static inline uint64_t n2(int id, uint64_t a, uint64_t b) { uint64_t s[2] = { a, b }; return call_nat(id, s, 2); }
-static inline uint64_t n3(int id, uint64_t a, uint64_t b, uint64_t c) { uint64_t s[3] = { a, b, c }; return call_nat(id, s, 3); }
+static void t_setpos(uint32_t e, float x, float y, float z) {
+    nat_call(g_base, OFF_SET_ENTITY_COORDS,
+             (uint64_t[]){e, fx(x), fx(y), fx(z), 0, 0, 0, 0}, 8);
+}
+static float t_heading(int e) { return e ? uf(NH1(H_GET_ENTITY_HEADING, (uint32_t)e)) : 0.0f; }
 
-void patches_init(uint64_t base, int is_eu) {
-  g_base = base; g_eu = is_eu; memset(g_addr, 0, sizeof g_addr); g_resolved = 0;
-  const uint64_t total = 0x2800000ULL; uint64_t off = 0;
-  while (off < total) {
-    uint32_t len = (uint32_t)((total - off > sizeof s_scan) ? sizeof s_scan : total - off);
-    if (rd(g_base + off, s_scan, len) == 0) {
-      for (uint32_t i = 0; i + 40 < len; i++) {
-        if (s_scan[i] != 0x48 || s_scan[i + 1] != 0xB9) continue;
-        uint64_t h; memcpy(&h, s_scan + i + 2, 8);
-        int k = slot_of(h); if (k < 0 || g_addr[k]) continue;
-        for (uint32_t j = i + 10; j + 7 <= i + 34 && j + 7 < len; j++) {
-          if (!((s_scan[j] == 0x48 || s_scan[j] == 0x4C) && s_scan[j + 1] == 0x8D &&
-                (s_scan[j + 2] & 0xC7) == 0x05)) continue;
-          int32_t d; memcpy(&d, s_scan + j + 3, 4);
-          uint64_t tgt = g_base + off + j + 7 + (int64_t)d;
-          if (tgt >= g_base && tgt < g_base + total + 0x100000) { g_addr[k] = tgt; g_resolved++; break; }
+/* vector call: works whether the native fills ctx->ret (return-by-value) or
+   writes through a trailing pointer arg - the same 24-byte buffer is given to both */
+static void t_call_vec(uint64_t off, SV3 *out, uint64_t a0, uint64_t a1) {
+    uint64_t buf[16]; memset(buf, 0, sizeof buf);
+    buf[0] = a0; buf[1] = a1;
+    buf[2] = (uint64_t)(uintptr_t)out; buf[3] = (uint64_t)(uintptr_t)out;
+    NativeCtx ctx = {0};
+    ctx.ret = out; ctx.argc = 4; ctx.args = buf;
+    ((native_fn)(g_base + off))(&ctx);
+}
+static SV3 t_pos(int e) {
+    SV3 o; memset(&o, 0, sizeof o);
+    if (e) t_call_vec(OFF_GET_ENTITY_COORDS, &o, (uint32_t)e, 1u);
+    return o;
+}
+/* offset from entity; falls back to local math if the hash native didn't resolve */
+static SV3 t_offs(int e, float ox, float oy, float oz) {
+    SV3 o; memset(&o, 0, sizeof o);
+    if (!e) return o;
+    void *p = nat_find(H_GET_OFFSET_WORLD_COORDS);
+    if (p) {
+        uint64_t buf[16]; memset(buf, 0, sizeof buf);
+        buf[0] = (uint32_t)e; buf[1] = fx(ox); buf[2] = fx(oy); buf[3] = fx(oz);
+        buf[4] = (uint64_t)(uintptr_t)&o;
+        NativeCtx ctx = {0};
+        ctx.ret = &o; ctx.argc = 5; ctx.args = buf;
+        ((native_fn)p)(&ctx);
+    }
+    if (o.x == 0.0f && o.y == 0.0f && o.z == 0.0f) {
+        SV3 b = t_pos(e); float hd = t_heading(e);
+        float s = t_sin(hd), c = t_cos(hd);
+        o.x = b.x + ox * c - oy * s;
+        o.y = b.y + ox * s + oy * c;
+        o.z = b.z + oz;
+    }
+    return o;
+}
+static void t_explode(uint32_t ent, float x, float y, float z, int type, float rad) {
+    nat_call(g_base, OFF_ADD_OWNED_EXPLOSION,
+             (uint64_t[]){ent, fx(x), fx(y), fx(z), (uint32_t)type, fx(rad), 1, 0, fx(1.0f)}, 9);
+}
+
+/* non-blocking model load: request, re-check, count presses, never spin */
+static int t_model_h(uint32_t h) {
+    static uint32_t last_h = 0; static int tries = 0;
+    if (!nat_ok(H_REQUEST_MODEL) || !nat_ok(H_HAS_MODEL_LOADED)) {
+        ui_notify("native missing: model loader"); return 0;
+    }
+    if (h != last_h) { last_h = h; tries = 0; }
+    if ((int)NH1(H_HAS_MODEL_LOADED, h)) { tries = 0; return 1; }
+    if (tries >= 8) { tries = 0; ui_notify("model not found - pick another"); return 0; }
+    NH2(H_REQUEST_MODEL, h, 1);
+    tries++;
+    if ((int)NH1(H_HAS_MODEL_LOADED, h)) { tries = 0; return 1; }
+    ui_notify("streaming model - press again");
+    return 0;
+}
+static int t_model(const char *name, uint32_t *out) {
+    *out = j32(name);
+    return t_model_h(*out);
+}
+
+static int s_last = 0, s_last_veh = 0;
+
+static int t_spawn(const char *model, int isveh, float fwd, int dead, int tame) {
+    int ped = t_ped(); if (!ped) return 0;
+    uint32_t h;
+    if (!t_model(model, &h)) return 0;
+    SV3 p = t_offs(ped, 0.0f, fwd, 0.0f);
+    float hd = t_heading(ped);
+    int e;
+    if (isveh) {
+        if (!nat_ok(H_CREATE_VEHICLE)) { ui_notify("native missing: CREATE_VEHICLE"); return 0; }
+        e = (int)NH9(H_CREATE_VEHICLE, h, fx(p.x), fx(p.y), fx(p.z), fx(hd), 0, 0, 0, 0);
+    } else {
+        if (!nat_ok(H_CREATE_PED)) { ui_notify("native missing: CREATE_PED"); return 0; }
+        e = (int)NH9(H_CREATE_PED, h, fx(p.x), fx(p.y), fx(p.z), fx(hd), 0, 0, 0, 0);
+    }
+    if (!e || !t_exists(e)) { ui_notify("spawn failed"); return 0; }
+    nh(H_SET_ENTITY_AS_MISSION_ENTITY, (uint64_t[]){(uint32_t)e, 1, 1}, 3);
+    if (isveh) {
+        nh(H_SET_VEHICLE_ON_GROUND, (uint64_t[]){(uint32_t)e, 0}, 2);
+        if (T.mount_on_spawn) {
+            int ped2 = t_ped();
+            if (ped2) nh(H_SET_PED_INTO_VEHICLE,
+                         (uint64_t[]){(uint32_t)ped2, (uint32_t)e, 0xFFFFFFFFu}, 3);
         }
-      }
-    }
-    if (len <= 40) break;
-    off += len - 40;
-  }
-  if (g_eu && g_resolved < N_COUNT)
-    for (int i = 0; i < N_COUNT; i++)
-      if (!g_addr[i] && g_tab[i].eu) { g_addr[i] = g_base + g_tab[i].eu; g_resolved++; }
-
-  ol_init(g_base, g_eu);
-}
-int patches_found(void) { return g_resolved; }
-int patches_total(void) { return N_COUNT; }
-uint64_t patches_get_player_ped(void) { return g_addr[N_GET_PLAYER_PED]; }
-unsigned patches_frame(void) { return (unsigned)n0(N_GET_FRAME_COUNT); }
-
-static int cur_player(void) { return (int)n0(N_PLAYER_ID); }
-static int cur_ped(void) {
-  int p = (int)n0(N_PLAYER_PED_ID);
-  if (!p) p = (int)n1(N_GET_PLAYER_PED, 0xFF);
-  return p;
-}
-static int ent_exists(int e) { return e && (int)n1(N_DOES_ENTITY_EXIST, (uint32_t)e); }
-
-int  patches_ctrl_p(uint32_t c)    { return (int)n2(N_IS_CONTROL_PRESSED, 0, c); }
-int  patches_ctrl_just(uint32_t c) { return (int)n2(N_IS_DISABLED_CONTROL_JUST_PRESSED, 0, c); }
-void patches_block_ctrl(uint32_t c){ n3(N_DISABLE_CONTROL_ACTION, 0, c, 1); n2(N_SET_INPUT_EXCLUSIVE, 0, c); }
-
-/* ==========================================================================
-   3) commands (game natives)
-   ========================================================================== */
-static const uint32_t WEAPONS[] = {
-  0x169F59F7u,0x16D655F7u,0x7BBD1FF6u,0x0797FBF5u,0x83DD5617u,0x5B2D26B5u,
-  0x020D13FFu,0x657065D6u,0x8580C63Eu,0x5B78B8DDu,0xF5175BA1u,0xA84762ECu,
-  0x95B24592u,0x7194721Eu,0x63F46DE6u,0x772C8DD6u,0xDDF7BC1Eu,0xE1D2B317u,
-  0x53944780u,0x31B7B9FEu,0x6DFA071Bu,0x2250E150u,0x1765A8F8u,0x63CA782Au,
-  0x6D9BB970u,0x88A8505Cu,0xD2718D48u,0xA5E972D7u,0x7F23B6C7u,0x09E12A01u,
-  0x2A5CF9D6u,0xBCC63763u,0xEF32A25Du,0x28950C71u,0xDB21AC8Cu,0x1086D041u,
-  0x67DC3FDEu,0x7067E7A7u,0xA64DAA5Eu,0x7A8A724Au
-};
-#define NWEAPONS ((int)(sizeof WEAPONS / sizeof WEAPONS[0]))
-#define ADD_REASON_DEFAULT 0x2CD419DCu
-
-static const uint32_t WEATHER_HASHES[] = {
-  0x614A1F91u,0x30FDAF5Cu,0xBB898D2Du,0x19D4F1D9u,0x995C7F44u,0x54A69840u,0xB677829Fu,
-  0x7C1C4A13u,0x75A9E268u,0xEFB6EFF6u,0x23FB812Bu,0x27EA2814u,0xD61BDE01u,0x5974E8E5u,0xB17F6111u
-};
-static const int MONEY_D[] = { 100, 1000, 10000, 100000, 1000000 };
-
-static void act_heal(void) {
-  int ped = cur_ped(), pl = cur_player(); if (!ped) return;
-  int mx = (int)n1(N_GET_ENTITY_MAX_HEALTH, (uint32_t)ped);
-  if (mx > 0) n2(N_SET_ENTITY_HEALTH, (uint32_t)ped, (uint32_t)mx);
-  for (int c = 0; c < 3; c++) n3(N_SET_ATTRIBUTE_CORE_VALUE, (uint32_t)ped, (uint32_t)c, 100);
-  n2(N_RESTORE_PLAYER_STAMINA, (uint32_t)pl, F(100.0f));
-  n2(N_SPECIAL_ABILITY_RESTORE, (uint32_t)pl, F(100.0f));
-}
-static void act_clean(void) {
-  int ped = cur_ped(); if (!ped) return;
-  n1(N_CLEAR_PED_ENV_DIRT, (uint32_t)ped);
-  n3(N_CLEAR_PED_DAMAGE_DECAL_BY_ZONE, (uint32_t)ped, 10, (uint64_t)(uintptr_t)"ALL");
-  n1(N_CLEAR_PED_BLOOD_DAMAGE, (uint32_t)ped);
-  n2(N_CLEAR_PED_BLOOD_DAMAGE_FACIAL, (uint32_t)ped, 0);
-  for (uint32_t z = 0; z < 10; z++) n2(N_CLEAR_PED_BLOOD_DAMAGE_BY_ZONE, (uint32_t)ped, z);
-  n1(N_CLEAR_PED_WETNESS, (uint32_t)ped);
-  call_nat(N_SET_PED_DIRT_CLEANED, (uint64_t[]){ (uint32_t)ped, F(0.0f), (uint64_t)-1, 1, 1 }, 5);
-  n2(N_SET_PED_DAMAGE_CLEANLINESS, (uint32_t)ped, 2);
-}
-static void act_kill_self(void) { int p = cur_ped(); if (p) n2(N_SET_ENTITY_HEALTH, (uint32_t)p, 0); }
-static void act_bond(void) {
-  int ped = cur_ped(), pl = cur_player(), h = 0; if (!ped) return;
-  if ((int)n1(N_IS_PED_ON_MOUNT, (uint32_t)ped)) h = (int)n1(N_GET_MOUNT, (uint32_t)ped);
-  if (!h) h = (int)n1(N_GET_SADDLE_HORSE, (uint32_t)pl);
-  if (h) n2(N_SET_MOUNT_BONDING_LEVEL, (uint32_t)h, 4);
-}
-static void give_one(int ped, uint32_t w, int ammo, int inHand) {
-  call_nat(N_GIVE_WEAPON_TO_PED, (uint64_t[]){ (uint32_t)ped, w, (uint32_t)ammo,
-    inHand ? 1u : 0u, inHand ? 0u : 1u, 0, 0, F(0.5f), F(1.0f), ADD_REASON_DEFAULT, 1, F(0.0f), 0 }, 13);
-  n3(N_SET_PED_AMMO, (uint32_t)ped, w, (uint32_t)ammo);
-}
-static void act_give_weapons(void) {
-  int ped = cur_ped(); if (!ped) return;
-  for (int i = 0; i < NWEAPONS; i++) give_one(ped, WEAPONS[i], 500, 0);
-}
-static void act_give_ammo(void) {
-  int ped = cur_ped(); if (!ped) return;
-  for (int i = 0; i < NWEAPONS; i++) {
-    uint32_t w = WEAPONS[i];
-    give_one(ped, w, 500, 0);
-    n2(N_ENABLE_ALL_SPECIAL_AMMO, (uint32_t)ped, w);
-    uint32_t at = (uint32_t)n2(N_GET_PED_AMMO_TYPE, (uint32_t)ped, w);
-    if (at) n3(N_SET_PED_AMMO_BY_TYPE, (uint32_t)ped, at, 500);
-  }
-}
-static const uint32_t UC_CATTLEMAN[]  = { 0xDC341AAFu, 0x7FD24272u, 0x1B0D8E5Bu };
-static const uint32_t UC_SCHOFIELD[]  = { 0xE4297827u, 0x3DC5FDB4u, 0x1AC7DA45u };
-static const uint32_t UC_DBLACTION[]  = { 0xF3F3B915u, 0x12CCC827u, 0x07B98DFAu };
-static const uint32_t UC_LEMAT[]      = { 0xDAF3F542u, 0xFFC04F8Cu, 0x1D3BC7CBu };
-static const uint32_t UC_VOLCANIC[]   = { 0x060E9CC0u, 0x50751553u, 0x9F63E06Fu };
-static const uint32_t UC_SEMIPISTOL[] = { 0x1C1B73B5u, 0xAED91016u, 0x4996CF3Bu, 0x450D34A6u };
-static const uint32_t UC_MAUSER[]     = { 0x23EEE15Du, 0xD530C2F5u, 0x1A81703Bu, 0xB668EC21u };
-static const uint32_t UC_M1899[]      = { 0x6320A202u, 0xED5F4FD1u, 0x6E10FF97u, 0x1238DDA2u };
-static const uint32_t UC_CARBINE[]    = { 0x8E4EEB68u, 0xBE847594u, 0x841D047Eu, 0xF0155D7Bu };
-static const uint32_t UC_WINCHESTER[] = { 0xC0039CB3u, 0x70E491BEu };
-static const uint32_t UC_HENRY[]      = { 0x70659657u, 0xBA8F2CB4u };
-static const uint32_t UC_EVANS[]      = { 0x992E47B8u, 0x19B9F165u };
-static const uint32_t UC_SPRINGFIELD[]= { 0x65768D87u, 0x97DB6895u, 0x920B56D7u };
-static const uint32_t UC_BOLTACTION[] = { 0x4E58B5E0u, 0x4E2B941Cu, 0x920B56D7u };
-static const uint32_t UC_VARMINT[]    = { 0xFCEE9E62u, 0x6F011007u, 0xB2B1CA8Du };
-static const uint32_t UC_ROLLING[]    = { 0x8D6E0798u, 0xDEE616DBu, 0x920B56D7u };
-static const uint32_t UC_CARCANO[]    = { 0x570DC440u, 0xEE3095C6u, 0x82A9B7B5u };
-static const uint32_t UC_SG_PUMP[]    = { 0xE8218EBCu, 0x16269609u, 0xADA238F1u, 0xF98B3538u };
-static const uint32_t UC_SG_DOUBLE[]  = { 0xA1371765u, 0xA2909F48u, 0x575F58BEu, 0x2D6A1AFCu };
-static const uint32_t UC_SG_SAWED[]   = { 0xF9AAA5A2u, 0xD2F83D2Du, 0xC69F8FC9u };
-static const uint32_t UC_SG_REPEAT[]  = { 0x59D6C67Fu, 0x95688A19u, 0xE963C18Fu };
-static const uint32_t UC_SG_SEMI[]    = { 0x79B1589Cu, 0xB57E782Du, 0x099EE88Fu };
-typedef struct { uint32_t w; const uint32_t *c; int n; } Ug;
-#define UG(w, arr) { (w), (arr), (int)(sizeof(arr) / sizeof((arr)[0])) }
-static const Ug UPGRADES[] = {
-  UG(0x169F59F7u, UC_CATTLEMAN), UG(0x7BBD1FF6u, UC_SCHOFIELD), UG(0x0797FBF5u, UC_DBLACTION),
-  UG(0x5B2D26B5u, UC_LEMAT),     UG(0x020D13FFu, UC_VOLCANIC),  UG(0x657065D6u, UC_SEMIPISTOL),
-  UG(0x8580C63Eu, UC_MAUSER),    UG(0x5B78B8DDu, UC_M1899),     UG(0xF5175BA1u, UC_CARBINE),
-  UG(0xA84762ECu, UC_WINCHESTER),UG(0x95B24592u, UC_HENRY),     UG(0x7194721Eu, UC_EVANS),
-  UG(0x63F46DE6u, UC_SPRINGFIELD),UG(0x772C8DD6u, UC_BOLTACTION),UG(0xDDF7BC1Eu, UC_VARMINT),
-  UG(0xE1D2B317u, UC_ROLLING),   UG(0x53944780u, UC_CARCANO),   UG(0x31B7B9FEu, UC_SG_PUMP),
-  UG(0x6DFA071Bu, UC_SG_DOUBLE), UG(0x1765A8F8u, UC_SG_SAWED),  UG(0x63CA782Au, UC_SG_REPEAT),
-  UG(0x6D9BB970u, UC_SG_SEMI),
-};
-static void act_max_upgrade(void) {
-  int ped = cur_ped(); if (!ped) return;
-  for (unsigned i = 0; i < sizeof UPGRADES / sizeof UPGRADES[0]; i++) {
-    const Ug *u = &UPGRADES[i];
-    give_one(ped, u->w, 500, 0);
-    for (int j = 0; j < u->n; j++)
-      call_nat(N_GIVE_WEAPON_COMPONENT, (uint64_t[]){ (uint32_t)ped, u->c[j], u->w, 1 }, 4);
-  }
-}
-static void act_semiauto(void) {
-  static const uint32_t SEMI[3] = { 0x657065D6u, 0x8580C63Eu, 0x6D9BB970u };
-  int ped = cur_ped(); if (!ped) return;
-  give_one(ped, SEMI[0], 500, 1);
-  for (int i = 1; i < 3; i++) give_one(ped, SEMI[i], 500, 0);
-  call_nat(N_SET_CURRENT_PED_WEAPON, (uint64_t[]){ (uint32_t)ped, SEMI[0], 1, 0, 0, 0 }, 6);
-}
-static void act_equip_best(void) {
-  int p = cur_ped(); if (!p) return;
-  int w = (int)n3(N_GET_BEST_PED_WEAPON, (uint32_t)p, 0, 0);
-  if (w) call_nat(N_SET_CURRENT_PED_WEAPON, (uint64_t[]){ (uint32_t)p, (uint32_t)w, 1, 0, 0, 0 }, 6);
-}
-static void act_dual_on(void)  { int p = cur_ped(); if (p) n2(N_SET_ALLOW_DUAL_WIELD, (uint32_t)p, 1); }
-static void act_dual_off(void) { int p = cur_ped(); if (p) n2(N_SET_ALLOW_DUAL_WIELD, (uint32_t)p, 0); }
-static void act_take_weapons(void) { int p = cur_ped(); if (p) n3(N_REMOVE_ALL_PED_WEAPONS, (uint32_t)p, 1, 1); }
-
-void patches_money(int dollars) {
-  if (dollars <= 0) return;
-  int cents = dollars * 100;
-  n2(N_MONEY_INCREMENT, (uint32_t)cents, ADD_REASON_DEFAULT);
-}
-static void act_money(void) { patches_money(MONEY_D[g_ps.money_sel % 5]); }
-static void act_money_cycle(void) { g_ps.money_sel = (g_ps.money_sel + 1) % 5; }
-void patches_weather(int idx) {
-  if (idx < 0 || idx > 14) idx = 0;
-  g_ps.weather = idx;
-  uint32_t w = WEATHER_HASHES[idx];
-  call_nat(N_SET_CURR_WEATHER_STATE, (uint64_t[]){ w, w, F(0.0f), 1 }, 4);
-  call_nat(N_SET_WEATHER_TYPE, (uint64_t[]){ w, 1, 1, 1, F(0.0f), 0 }, 6);
-}
-static void act_weather(void)      { patches_weather(g_ps.weather); }
-static void act_weather_next(void) { patches_weather((g_ps.weather + 1) % 15); }
-void patches_time(int h, int m) { g_ps.hour = h; g_ps.minute = m; n3(N_SET_CLOCK_TIME, (uint32_t)h, (uint32_t)m, 0); }
-static void act_t_night(void) { patches_time(22, 0); }
-static void act_t_noon(void)  { patches_time(12, 0); }
-static void act_t_dawn(void)  { patches_time(6, 0); }
-
-static int *global_slot(int index) {
-  if (!g_eu || !g_base) return 0;
-  uint32_t blk = (uint32_t)index >> 18;
-  const volatile uint8_t *loaded = (const volatile uint8_t *)(uintptr_t)(g_base + 0x940F9B8ULL);
-  const volatile uint64_t *table = (const volatile uint64_t *)(uintptr_t)(g_base + 0x940F7B8ULL);
-  uint64_t data;
-  if (blk >= 64 || !loaded[blk]) return 0;
-  data = table[blk]; if (!data) return 0;
-  return (int *)(uintptr_t)(data + (uint32_t)(index & 0x3FFFF) * 8);
-}
-static int honor_limit(void) {
-  volatile int *u = global_slot(7898);
-  return u ? ((*u & (1 << 6)) ? 320 : 240) : 240;
-}
-static void honor_stat(int v) {
-  uint64_t id[2] = { 0x89587B4Eu, 0 };
-  uint64_t a[3] = { (uint64_t)(uintptr_t)id, (uint64_t)(uint32_t)v, 1 };
-  call_nat(N_STAT_ID_SET_INT, a, 3);
-}
-void patches_honor(int v) {
-  int lim = honor_limit(); int *slot = global_slot(11170);
-  if (v > lim) v = lim; if (v < -lim) v = -lim;
-  if (slot) *slot = v;
-  honor_stat(v);
-  g_ps.honor = v;
-}
-static void act_hon_up(void)   { int *s = global_slot(11170); patches_honor((s ? *s : g_ps.honor) + 50); }
-static void act_hon_down(void) { int *s = global_slot(11170); patches_honor((s ? *s : g_ps.honor) - 50); }
-static void act_hon_max(void)  { patches_honor(honor_limit()); }
-static void act_hon_min(void)  { patches_honor(-honor_limit()); }
-
-/* ==========================================================================
-   4) tick
-   ========================================================================== */
-typedef struct { int ped, god, stam; } Prot;
-static Prot s_pp, s_hp;
-static int s_god_player = -1, s_deadeye_player = -1;
-
-static void set_god(int ped, int on) {
-  n2(N_SET_ENTITY_INVINCIBLE, (uint32_t)ped, on);
-  n2(N_SET_ENTITY_CAN_BE_DAMAGED, (uint32_t)ped, !on);
-  n3(N_SET_ENTITY_PROOFS, (uint32_t)ped, on ? 0xFFFFFFFFu : 0, on);
-}
-static void prot_apply(Prot *st, int ped, int god, int stam) {
-  if (!ent_exists(ped)) ped = 0;
-  if (st->ped != ped) {
-    if (ent_exists(st->ped)) {
-      if (st->god) set_god(st->ped, 0);
-      if (st->stam) n3(N_SET_PED_RESET_FLAG, (uint32_t)st->ped, 6, 0);
-    }
-    st->ped = ped; st->god = 0; st->stam = 0;
-  }
-  if (!ped) return;
-  if (god || st->god) set_god(ped, god);
-  if (stam || st->stam) n3(N_SET_PED_RESET_FLAG, (uint32_t)ped, 6, stam);
-  st->god = god; st->stam = stam;
-}
-
-typedef struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p2; } ScrVec3;
-
-void patches_tick(void) {
-  static PatchState prev;
-  if (!g_base) return;
-  int player = cur_player();
-  int ped = cur_ped();
-  if (ped && !ent_exists(ped)) ped = 0;
-
-  if (s_god_player >= 0 && (!g_ps.god || !ped || s_god_player != player)) {
-    n2(N_SET_PLAYER_INVINCIBLE, (uint32_t)s_god_player, 0); s_god_player = -1;
-  }
-  if (g_ps.god && ped) { n2(N_SET_PLAYER_INVINCIBLE, (uint32_t)player, 1); s_god_player = player; }
-  prot_apply(&s_pp, ped, g_ps.god, g_ps.inf_stamina);
-
-  if (g_ps.no_satchel && ped && (int)n2(N_IS_META_PED_USING_COMPONENT, (uint32_t)ped, 0x94504D26u)) {
-    n3(N_REMOVE_TAG_FROM_META_PED, (uint32_t)ped, 0x94504D26u, 0);
-    call_nat(N_UPDATE_PED_VARIATION, (uint64_t[]){ (uint32_t)ped, 0, 0, 0, 0, 0 }, 6);
-    n2(N_SET_ACTIVE_META_PED_COMPONENTS_UPDATED, (uint32_t)ped, 0);
-  }
-
-  if (g_ps.never_wanted) {
-    if (!prev.never_wanted) {
-      n1(N_SET_MAX_WANTED_LEVEL, 0);
-      n2(N_SET_DISABLE_PLAYER_WANTED_LEVEL, (uint32_t)player, 1);
-      n1(N_SET_LAW_DISABLED, 1);
-      n1(N_CLEAR_PLAYER_WANTED_LEVEL, (uint32_t)player);
-      n1(N_CLEAR_PLAYER_PAST_CRIMES, (uint32_t)player);
-    }
-    n1(N_CLEAR_WANTED_SCORE, (uint32_t)player);
-  } else if (prev.never_wanted) {
-    n1(N_SET_MAX_WANTED_LEVEL, 6);
-    n2(N_SET_DISABLE_PLAYER_WANTED_LEVEL, (uint32_t)player, 0);
-    n1(N_SET_LAW_DISABLED, 0);
-  }
-
-  if (g_ps.super_run && ped && !(int)n1(N_IS_PED_RAGDOLL, (uint32_t)ped) &&
-      ((int)n1(N_IS_PED_RUNNING, (uint32_t)ped) || (int)n1(N_IS_PED_SPRINTING, (uint32_t)ped)))
-    call_nat(N_APPLY_FORCE_TO_ENTITY, (uint64_t[]){ (uint32_t)ped, 1, F(0.0f), F(20.0f), F(0.0f),
-      F(0.0f), F(0.0f), F(0.0f), 1, 1, 1, 1, 0, 1 }, 14);
-  if (g_ps.super_swim) n2(N_SET_SWIM_MULTIPLIER, (uint32_t)player, F(1.49f));
-  if (g_ps.super_jump) n1(N_SET_SUPER_JUMP, (uint32_t)player);
-
-  if (g_ps.invisible && ped) n2(N_SET_ENTITY_VISIBLE, (uint32_t)ped, 0);
-  else if (prev.invisible && ped) n2(N_SET_ENTITY_VISIBLE, (uint32_t)ped, 1);
-
-  if (g_ps.slow_mo) n1(N_SET_TIME_SCALE, F(0.3f));
-  else if (prev.slow_mo) n1(N_SET_TIME_SCALE, F(1.0f));
-
-  if (g_ps.inf_deadeye && ped) {
-    if (s_deadeye_player >= 0 && s_deadeye_player != player)
-      n2(N_MODIFY_INFINITE_TRAIL_VISION, (uint32_t)s_deadeye_player, 0);
-    if (s_deadeye_player != player) {
-      n2(N_MODIFY_INFINITE_TRAIL_VISION, (uint32_t)player, 1);
-      s_deadeye_player = player;
-    }
-    n3(N_SET_ATTRIBUTE_CORE_VALUE, (uint32_t)ped, 2, 100);
-  } else if (s_deadeye_player >= 0) {
-    n2(N_MODIFY_INFINITE_TRAIL_VISION, (uint32_t)s_deadeye_player, 0);
-    s_deadeye_player = -1;
-  }
-
-  if (g_ps.ignore) n2(N_SET_EVERYONE_IGNORE_PLAYER, (uint32_t)player, 1);
-  else if (prev.ignore) n2(N_SET_EVERYONE_IGNORE_PLAYER, (uint32_t)player, 0);
-
-  if (g_ps.inf_ammo && ped) {
-    n2(N_SET_PED_INFINITE_AMMO_CLIP, (uint32_t)ped, 1);
-    for (int i = 0; i < NWEAPONS; i++) n3(N_SET_PED_INFINITE_AMMO, (uint32_t)ped, 1, WEAPONS[i]);
-  } else if (prev.inf_ammo && ped) {
-    n2(N_SET_PED_INFINITE_AMMO_CLIP, (uint32_t)ped, 0);
-    for (int i = 0; i < NWEAPONS; i++) n3(N_SET_PED_INFINITE_AMMO, (uint32_t)ped, 0, WEAPONS[i]);
-  }
-
-  if (g_ps.one_hit) n2(N_SET_PLAYER_WEAPON_DAMAGE_MODIFIER, (uint32_t)player, F(1000.0f));
-  else if (prev.one_hit) n2(N_SET_PLAYER_WEAPON_DAMAGE_MODIFIER, (uint32_t)player, F(1.0f));
-
-  if (g_ps.rapid_fire && ped) {
-    n2(N_SET_PED_SHOOT_RATE, (uint32_t)ped, 1000);
-    n2(N_SET_PED_FIRING_PATTERN, (uint32_t)ped, 0xC6EE6B4Cu);
-  }
-  if (g_ps.accuracy && ped) {
-    n2(N_SET_PLAYER_TOTAL_ACCURACY_MODIFIER, (uint32_t)player, F(100.0f));
-    n2(N_SET_PED_ACCURACY, (uint32_t)ped, 100);
-  } else if (prev.accuracy && ped) {
-    n2(N_SET_PLAYER_TOTAL_ACCURACY_MODIFIER, (uint32_t)player, F(1.0f));
-  }
-
-  { /* explosive bullets */
-    static float lx, ly, lz; static int primed;
-    if (g_ps.explosive && ped) {
-      if (!prev.explosive) primed = 0;
-      ScrVec3 c; memset(&c, 0, sizeof c);
-      int hit = (int)n2(N_GET_PED_LAST_WEAPON_IMPACT_COORD, (uint32_t)ped, (uint64_t)(uintptr_t)&c);
-      if (hit && (!primed || c.x != lx || c.y != ly || c.z != lz)) {
-        if (primed)
-          call_nat(N_ADD_OWNED_EXPLOSION, (uint64_t[]){ (uint32_t)ped, F(c.x), F(c.y), F(c.z), 25,
-            F(1.0f), 1, 0, F(1.0f) }, 9);
-        lx = c.x; ly = c.y; lz = c.z; primed = 1;
-      }
-    } else primed = 0;
-  }
-  { /* teleport gun */
-    static float lx, ly, lz; static int primed;
-    if (g_ps.tp_gun && ped) {
-      if (!prev.tp_gun) primed = 0;
-      ScrVec3 c; memset(&c, 0, sizeof c);
-      int hit = (int)n2(N_GET_PED_LAST_WEAPON_IMPACT_COORD, (uint32_t)ped, (uint64_t)(uintptr_t)&c);
-      if (hit && (!primed || c.x != lx || c.y != ly || c.z != lz)) {
-        if (primed)
-          call_nat(N_SET_ENTITY_COORDS, (uint64_t[]){ (uint32_t)ped, F(c.x), F(c.y), F(c.z + 1.0f),
-            0, 0, 0, 0 }, 8);
-        lx = c.x; ly = c.y; lz = c.z; primed = 1;
-      }
-    } else primed = 0;
-  }
-
-  int anyH = g_ps.h_god || g_ps.h_stamina || g_ps.h_invis || g_ps.h_run ||
-             prev.h_god || prev.h_invis || prev.h_stamina;
-  int mount = 0;
-  if (anyH && ped && (int)n1(N_IS_PED_ON_MOUNT, (uint32_t)ped))
-    mount = (int)n1(N_GET_MOUNT, (uint32_t)ped);
-  int ph = mount;
-  if (!ph && ped && (g_ps.h_god || g_ps.h_stamina)) {
-    ph = s_hp.ped;
-    if (!ent_exists(ph)) ph = (int)n1(N_GET_SADDLE_HORSE, (uint32_t)player);
-  }
-  prot_apply(&s_hp, ph, g_ps.h_god, g_ps.h_stamina);
-  if (mount) {
-    if (g_ps.h_invis) n3(N_SET_ENTITY_ALPHA, (uint32_t)mount, 0, 0);
-    else if (prev.h_invis) n1(N_RESET_ENTITY_ALPHA, (uint32_t)mount);
-    if (g_ps.h_run && !(int)n1(N_IS_PED_RAGDOLL, (uint32_t)mount) &&
-        ((int)n1(N_IS_PED_RUNNING, (uint32_t)mount) || (int)n1(N_IS_PED_SPRINTING, (uint32_t)mount)))
-      call_nat(N_APPLY_FORCE_TO_ENTITY, (uint64_t[]){ (uint32_t)mount, 1, F(0.0f), F(20.0f), F(0.0f),
-        F(0.0f), F(0.0f), F(0.0f), 1, 1, 1, 1, 0, 1 }, 14);
-  }
-
-  if (g_ps.freeze_time && !prev.freeze_time) n2(N_PAUSE_CLOCK, 1, 0);
-  else if (!g_ps.freeze_time && prev.freeze_time) n2(N_PAUSE_CLOCK, 0, 0);
-  if (g_ps.freeze_weather && !prev.freeze_weather) n1(N_SET_WEATHER_TYPE_FROZEN, 1);
-  else if (!g_ps.freeze_weather && prev.freeze_weather) n1(N_SET_WEATHER_TYPE_FROZEN, 0);
-
-  prev = g_ps;
-  ol_tick();
-}
-
-/* ==========================================================================
-   5) ONLINE PACK — pickups · animals · stat XP/RANK/GOLD
-   ========================================================================== */
-typedef struct { void *ret; uint32_t argc; uint32_t pad; void *args; } OlCtx;
-typedef void (*ol_fn)(OlCtx *);
-
-enum {
-  OL_PLAYER_PED_ID, OL_GET_PLAYER_PED,
-  OL_CREATE_PED, OL_DELETE_PED, OL_REQUEST_MODEL, OL_HAS_MODEL_LOADED,
-  OL_CREATE_AMBIENT_PICKUP, OL_CREATE_PICKUP, OL_DELETE_OBJECT,
-  OL_GET_ENTITY_COORDS, OL_SET_ENTITY_HEALTH, OL_SET_ENTITY_AS_MISSION,
-  OL_STAT_INCREMENT_INT, OL_STAT_SET_INT,
-  OL_COUNT
-};
-static const uint64_t OL_HASH[OL_COUNT] = {
-  [OL_PLAYER_PED_ID]         = 0x096275889B8E0EE0ULL,
-  [OL_GET_PLAYER_PED]        = 0x275F255ED201B937ULL,
-  [OL_CREATE_PED]            = 0xD49F9B0955C367DEULL,
-  [OL_DELETE_PED]            = 0xCC0EF140F99365C5ULL,
-  [OL_REQUEST_MODEL]         = 0xFA28FE3A6246FC30ULL,
-  [OL_HAS_MODEL_LOADED]      = 0x1283B8B89DD5D1B6ULL,
-  [OL_CREATE_AMBIENT_PICKUP] = 0x673966A0C0FD7171ULL,
-  [OL_CREATE_PICKUP]         = 0xFBA08C503DD5FA58ULL,
-  [OL_DELETE_OBJECT]         = 0x931914268722C263ULL,
-  [OL_GET_ENTITY_COORDS]     = 0xA86D5F069399F44DULL,
-  [OL_SET_ENTITY_HEALTH]     = 0xAC2767ED8BDFAB15ULL,
-  [OL_SET_ENTITY_AS_MISSION] = 0xDC19C288082E586EULL,
-  [OL_STAT_INCREMENT_INT]    = 0x6A0184E904CDF25EULL,
-  [OL_STAT_SET_INT]          = 0xA4DDF5DF95E65EEEULL,
-};
-
-#define PK_MONEY         0xFE18F3AFu  /* PICKUP_MONEY_VARIABLE */
-#define PK_HEALTH        0x8F707C18u
-#define PK_AMMO_REV      0x75F94AACu
-#define PK_AMMO_PISTOL   0x20796A82u
-#define PK_AMMO_RIFLE    0xE4BD2FC6u
-#define PK_AMMO_SHOTGUN  0x77F3F2DDu
-#define PK_AMMO_REPEATER 0x1DA6BABAu
-#define PK_AMMO_ARROW    0xED1D97D9u
-
-static const uint32_t PK_WEAPONS[] = {
-  0x7529BF7Du, /* REVOLVER_NAVY         */
-  0xA1056434u, /* REVOLVER_SCHOFIELD_MP */
-  0x7DF5564Du, /* PISTOL_MAUSER_MP      */
-  0x19415C3Eu, /* RIFLE_BOLTACTION_MP   */
-  0x0902CD97u, /* SHOTGUN_SEMIAUTO_MP   */
-  0x93B44132u, /* REPEATER_EVANS        */
-  0x8985B0D1u, /* SNIPERRIFLE_CARCANO_MP*/
-  0x32F1BEF3u, /* BOW_MP                */
-  0x62EE031Eu, /* THROWN_DYNAMITE       */
-  0xA03353ABu, /* THROWN_MOLOTOV        */
-  0xCA7C4CFEu, /* THROWN_TOMAHAWK       */
-  0x8E6F035Du, /* MELEE_HATCHET         */
-  0x3858F8F0u, /* MELEE_LASSO_MP        */
-  0xD28C2FCBu, /* MELEE_MACHETE         */
-};
-#define NPK_W ((int)(sizeof PK_WEAPONS / sizeof PK_WEAPONS[0]))
-
-#define PED_DEER   0x423417A7u
-#define PED_BEAR   0xBCFD0E7Fu
-#define PED_COUGAR 0x056154F7u
-#define PED_ELK    0x87895317u
-#define PED_MOOSE  0xBE871B28u
-
-#define ST_RANK 0xE118B47Eu
-#define ST_XP   0xB4965CC3u
-#define ST_GOLD 0xCC6B8029u
-
-static const int MONEY_STEPS[7] = { 100, 500, 1000, 5000, 10000, 25000, 50000 };
-static const float RING[16][2] = {
-  { 1.00f, 0.00f}, { 0.92f, 0.38f}, { 0.71f, 0.71f}, { 0.38f, 0.92f},
-  { 0.00f, 1.00f}, {-0.38f, 0.92f}, {-0.71f, 0.71f}, {-0.92f, 0.38f},
-  {-1.00f, 0.00f}, {-0.92f,-0.38f}, {-0.71f,-0.71f}, {-0.38f,-0.92f},
-  { 0.00f,-1.00f}, { 0.38f,-0.92f}, { 0.71f,-0.71f}, { 0.92f,-0.38f}
-};
-
-static uint64_t ol_addr[OL_COUNT];
-static uint64_t ol_base = 0;
-static int      ol_step = 0, ol_rot = 0;
-int             ol_rain_on = 0, ol_xploop_on = 0, ol_xpstat_on = 0;
-static int      ol_peds[48], ol_peds_n = 0;
-static int      ol_objs[96], ol_objs_n = 0;
-static float    PX, PY, PZ;
-static char     o_msg[96];
-
-static void ol_say(const char *t) { snprintf(o_msg, sizeof o_msg, "%s", t); }
-const char *ol_msg(void) { return o_msg; }
-
-static inline uint64_t FB(float f) { union { float f; uint32_t u; } x; x.f = f; return (uint64_t)x.u; }
-
-static uint64_t ocall(int id, const uint64_t *a, uint32_t n) {
-  uint64_t ret = 0, buf[16];
-  OlCtx c;
-  if (id < 0 || id >= OL_COUNT || !ol_addr[id]) return 0;
-  memset(buf, 0, sizeof buf);
-  for (uint32_t i = 0; i < n && i < 16; i++) buf[i] = a[i];
-  c.ret = &ret; c.argc = n; c.pad = 0; c.args = buf;
-  ((ol_fn)(uintptr_t)ol_addr[id])(&c);
-  return ret;
-}
-static uint64_t o0(int id) { return ocall(id, 0, 0); }
-static uint64_t o1(int id, uint64_t a) { uint64_t s[1] = { a }; return ocall(id, s, 1); }
-
-typedef struct { float x; uint32_t p0; float y; uint32_t p1; float z; uint32_t p2; } OlVec;
-
-static int get_pos(void) {
-  int ped = (int)o0(OL_PLAYER_PED_ID);
-  if (!ped) ped = (int)o1(OL_GET_PLAYER_PED, 0xFF);
-  if (!ped || !ol_addr[OL_GET_ENTITY_COORDS]) return 0;
-  OlVec v; memset(&v, 0, sizeof v);
-  uint64_t a[3] = { (uint32_t)ped, 1, 0 };
-  OlCtx c; memset(&c, 0, sizeof c); c.ret = &v; c.argc = 3; c.args = a;
-  ((ol_fn)(uintptr_t)ol_addr[OL_GET_ENTITY_COORDS])(&c);
-  float *f = (float *)&v;
-  PX = f[0]; PY = f[2]; PZ = f[4];
-  if (PY > 20000.f || PY < -20000.f || PZ > 5000.f || PZ < -3000.f) {
-    PX = f[0]; PY = f[1]; PZ = f[2];
-  }
-  return (PX != 0.f || PY != 0.f || PZ != 0.f);
-}
-
-static int spawn_pickup(uint32_t hash, float dx, float dy, int amount) {
-  if (!get_pos()) return 0;
-  uint64_t a[11] = { hash, FB(PX + dx), FB(PY + dy), FB(PZ), 0,
-                     (uint64_t)(uint32_t)amount, 0, 1, 0, 0, 0 };
-  int h = (int)ocall(OL_CREATE_AMBIENT_PICKUP, a, 11);
-  if (!h) {
-    uint64_t b[11] = { hash, FB(PX + dx), FB(PY + dy), FB(PZ), 0, 0, 0, 0, 0, 0, 0 };
-    h = (int)ocall(OL_CREATE_PICKUP, b, 11);
-  }
-  if (h && ol_objs_n < 96) ol_objs[ol_objs_n++] = h;
-  return h;
-}
-
-static int spawn_ped_at(uint32_t model, float dx, float dy) {
-  if (!get_pos() || !ol_addr[OL_CREATE_PED]) return 0;
-  o1(OL_REQUEST_MODEL, model);
-  for (int i = 0; i < 40 && !(int)o1(OL_HAS_MODEL_LOADED, model); i++) usleep(4000);
-  uint64_t a[9] = { model, FB(PX + dx), FB(PY + dy), FB(PZ), FB(0.0f), 0, 1, 0, 0 };
-  int ped = (int)ocall(OL_CREATE_PED, a, 9);
-  if (!ped) return 0;
-  uint64_t m[3] = { (uint32_t)ped, 1, 1 };
-  ocall(OL_SET_ENTITY_AS_MISSION, m, 3);
-  if (ol_peds_n < 48) ol_peds[ol_peds_n++] = ped;
-  return ped;
-}
-
-static void kill_peds_quiet(void) {
-  for (int i = 0; i < ol_peds_n; i++)
-    if (ol_peds[i]) { uint64_t a[2] = { (uint32_t)ol_peds[i], 0 }; ocall(OL_SET_ENTITY_HEALTH, a, 2); }
-}
-
-void ol_loot(void) {
-  if (!ol_base || !get_pos()) { ol_say("Loot: no coords"); return; }
-  int amt = MONEY_STEPS[ol_step % 7];
-  for (int i = 0; i < 16; i += 3)
-    spawn_pickup(PK_MONEY, RING[i][0] * 1.8f, RING[i][1] * 1.8f, amt);
-  spawn_pickup(PK_HEALTH,       RING[1][0]  * 1.3f, RING[1][1]  * 1.3f, 0);
-  spawn_pickup(PK_HEALTH,       RING[9][0]  * 1.3f, RING[9][1]  * 1.3f, 0);
-  spawn_pickup(PK_AMMO_REV,     RING[3][0]  * 1.5f, RING[3][1]  * 1.5f, 1);
-  spawn_pickup(PK_AMMO_RIFLE,   RING[7][0]  * 1.5f, RING[7][1]  * 1.5f, 1);
-  spawn_pickup(PK_AMMO_SHOTGUN, RING[11][0] * 1.5f, RING[11][1] * 1.5f, 1);
-  spawn_pickup(PK_WEAPONS[ol_rot++ % NPK_W], RING[13][0] * 1.5f, RING[13][1] * 1.5f, 0);
-  snprintf(o_msg, sizeof o_msg, "Loot: 6x$%d + ammo + weapon", amt);
-}
-void ol_money1(void) {
-  int amt = MONEY_STEPS[ol_step % 7];
-  spawn_pickup(PK_MONEY, 1.6f, 0.0f, amt);
-  snprintf(o_msg, sizeof o_msg, "Money bag $%d", amt);
-}
-void ol_money_step(void) {
-  ol_step = (ol_step + 1) % 7;
-  snprintf(o_msg, sizeof o_msg, "Money step -> $%d", MONEY_STEPS[ol_step]);
-}
-void ol_deer(void) {
-  for (int i = 0; i < 5; i++) spawn_ped_at(PED_DEER, RING[(i * 3) & 15][0] * 3.0f, RING[(i * 3) & 15][1] * 3.0f);
-  ol_say("5 deer spawned");
-}
-void ol_bear(void)   { spawn_ped_at(PED_BEAR,   3.0f, 0.0f); ol_say("Bear spawned"); }
-void ol_cougar(void) { spawn_ped_at(PED_COUGAR, 3.0f, 0.0f); ol_say("Cougar spawned"); }
-void ol_elk(void)    { spawn_ped_at(PED_ELK, 3.0f, 0.0f); spawn_ped_at(PED_MOOSE, -3.0f, 0.0f); ol_say("Elk + Moose"); }
-void ol_kill_all(void) { kill_peds_quiet(); ol_say("Killed spawned animals"); }
-void ol_clear(void) {
-  for (int i = 0; i < ol_peds_n; i++)
-    if (ol_peds[i]) { uint64_t h = (uint32_t)ol_peds[i]; uint64_t a[1] = { (uint64_t)(uintptr_t)&h };
-                     ocall(OL_DELETE_PED, a, 1); }
-  ol_peds_n = 0;
-  for (int i = 0; i < ol_objs_n; i++)
-    if (ol_objs[i]) { uint64_t a[1] = { (uint32_t)ol_objs[i] }; ocall(OL_DELETE_OBJECT, a, 1); }
-  ol_objs_n = 0;
-  ol_say("Cleared spawned");
-}
-
-static void stat_add(uint32_t stat, int v) {
-  uint64_t id[2] = { stat, 0 };
-  uint64_t a[3] = { (uint64_t)(uintptr_t)id, (uint64_t)(uint32_t)v, 1 };
-  ocall(OL_STAT_INCREMENT_INT, a, 3);
-}
-static void stat_set(uint32_t stat, int v) {
-  uint64_t id[2] = { stat, 0 };
-  uint64_t a[3] = { (uint64_t)(uintptr_t)id, (uint64_t)(uint32_t)v, 1 };
-  ocall(OL_STAT_SET_INT, a, 3);
-}
-void ol_xp_big(void)    { stat_add(ST_XP, 5000);   ol_say("XP_WON +5000"); }
-void ol_rank_add(void)  { stat_add(ST_RANK, 1);    ol_say("RANK +1 (re-enter session if needed)"); }
-void ol_gold_stat(void) { stat_add(ST_GOLD, 100);  ol_say("TOTAL_GOLD_EARNED +100"); }
-
-void ol_tick(void) {
-  static unsigned f = 0;
-  if (!ol_base) return;
-  f++;
-  if (ol_rain_on && (f % 25) == 0 && ol_objs_n < 90) {
-    int k = (int)((f / 25) & 15);
-    spawn_pickup(PK_MONEY, RING[k][0] * 1.5f, RING[k][1] * 1.5f, MONEY_STEPS[ol_step % 7]);
-  }
-  if (ol_xpstat_on && (f % 20) == 0) stat_add(ST_XP, 500);
-  if (ol_xploop_on && (f % 45) == 0) {
-    kill_peds_quiet(); ol_peds_n = 0;
-    for (int i = 0; i < 3; i++)
-      spawn_ped_at(PED_DEER, RING[(i * 5) & 15][0] * 2.6f, RING[(i * 5) & 15][1] * 2.6f);
-  }
-}
-
-int ol_cmd(const char *line) {
-  char b[96]; int a = 0;
-  snprintf(b, sizeof b, "%s", line);
-  for (char *p = b; *p; p++) if (*p == '\r' || *p == '\n') *p = 0;
-  if (!b[0]) return 0;
-  if (sscanf(b, "money %d", &a) == 1)  { spawn_pickup(PK_MONEY, 1.6f, 0.0f, a); snprintf(o_msg, sizeof o_msg, "bag $%d", a); return 1; }
-  if (sscanf(b, "xp %d", &a) == 1)     { stat_add(ST_XP, a);    snprintf(o_msg, sizeof o_msg, "XP +%d", a); return 1; }
-  if (sscanf(b, "xpset %d", &a) == 1)  { stat_set(ST_XP, a);    snprintf(o_msg, sizeof o_msg, "XP = %d", a); return 1; }
-  if (sscanf(b, "rank %d", &a) == 1)   { stat_add(ST_RANK, a);  snprintf(o_msg, sizeof o_msg, "RANK +%d", a); return 1; }
-  if (sscanf(b, "gold %d", &a) == 1)   { stat_add(ST_GOLD, a);  snprintf(o_msg, sizeof o_msg, "GOLD +%d", a); return 1; }
-  if (sscanf(b, "loot %d", &a) == 1)   { ol_step = a % 7; ol_loot(); return 1; }
-  if (!strcmp(b, "loot"))   { ol_loot();     return 1; }
-  if (!strcmp(b, "deer"))   { ol_deer();     return 1; }
-  if (!strcmp(b, "bear"))   { ol_bear();     return 1; }
-  if (!strcmp(b, "cougar")) { ol_cougar();   return 1; }
-  if (!strcmp(b, "elk"))    { ol_elk();      return 1; }
-  if (!strcmp(b, "kill"))   { ol_kill_all(); return 1; }
-  if (!strcmp(b, "clear"))  { ol_clear();    return 1; }
-  if (!strncmp(b, "rain ", 5))  { ol_rain_on   = atoi(b + 5) ? 1 : 0; snprintf(o_msg, sizeof o_msg, "rain %d", ol_rain_on); return 1; }
-  if (!strncmp(b, "xploop ", 7)){ ol_xploop_on = atoi(b + 7) ? 1 : 0; snprintf(o_msg, sizeof o_msg, "xploop %d", ol_xploop_on); return 1; }
-  if (!strncmp(b, "xpstat ", 7)){ ol_xpstat_on = atoi(b + 7) ? 1 : 0; snprintf(o_msg, sizeof o_msg, "xpstat %d", ol_xpstat_on); return 1; }
-  if (!strcmp(b, "step"))   { ol_money_step(); return 1; }
-  return 0;
-}
-
-static uint8_t s_buf[1 << 20];
-void ol_init(uint64_t base, int is_eu) {
-  (void)is_eu;
-  ol_base = base;
-  memset(ol_addr, 0, sizeof ol_addr);
-  if (!base) return;
-  const uint64_t total = 0x2800000ULL;
-  uint64_t off = 0;
-  while (off < total) {
-    uint32_t len = (uint32_t)((total - off > sizeof s_buf) ? sizeof s_buf : total - off);
-    struct proc_rw rw; memset(&rw, 0, sizeof rw);
-    rw.address = base + off; rw.data = s_buf; rw.length = len; rw.write_flags = 0;
-    if (sys_sdk_proc_rw(&rw) == 0) {
-      for (uint32_t i = 0; i + 40 < len; i++) {
-        if (s_buf[i] != 0x48 || s_buf[i + 1] != 0xB9) continue;
-        uint64_t h; memcpy(&h, s_buf + i + 2, 8);
-        int k = -1;
-        for (int j = 0; j < OL_COUNT; j++) if (OL_HASH[j] == h) { k = j; break; }
-        if (k < 0 || ol_addr[k]) continue;
-        for (uint32_t j = i + 10; j + 7 <= i + 34 && j + 7 < len; j++) {
-          if (!((s_buf[j] == 0x48 || s_buf[j] == 0x4C) && s_buf[j + 1] == 0x8D &&
-                (s_buf[j + 2] & 0xC7) == 0x05)) continue;
-          int32_t d; memcpy(&d, s_buf + j + 3, 4);
-          uint64_t tgt = base + off + j + 7 + (int64_t)d;
-          if (tgt >= base && tgt < base + total + 0x100000) { ol_addr[k] = tgt; break; }
+    } else {
+        if (tame) {
+            nh(H_SET_PED_FLEE_ATTRIBUTES,   (uint64_t[]){(uint32_t)e, 0xFFFFFFFFu, 0}, 3);
+            nh(H_SET_PED_COMBAT_ATTRIBUTES, (uint64_t[]){(uint32_t)e, 46, 0}, 3);
         }
-      }
+        if (dead) nat_call(g_base, OFF_SET_ENTITY_HEALTH, (uint64_t[]){(uint32_t)e, 0u, 0u}, 3);
     }
-    if (len <= 40) break;
-    off += len - 40;
-  }
+    s_last = e; s_last_veh = isveh;
+    ui_notify(model);
+    return e;
+}
+static void t_del_last(void) {
+    if (!s_last) { ui_notify("nothing spawned"); return; }
+    if (t_exists(s_last)) {
+        if (s_last_veh) {
+            if (nat_ok(H_DELETE_VEHICLE)) NH1(H_DELETE_VEHICLE, (uint32_t)s_last);
+            else ui_notify("native missing: DELETE_VEHICLE");
+        } else {
+            if (nat_ok(H_DELETE_PED)) NH1(H_DELETE_PED, (uint32_t)s_last);
+            else ui_notify("native missing: DELETE_PED");
+        }
+    }
+    s_last = 0; ui_notify("deleted");
+}
+static int t_horse(void) {
+    int ped = t_ped(), m = 0, pl = t_player();
+    if (ped && (int)nat_call(g_base, OFF_IS_PED_ON_MOUNT, (uint64_t[]){(uint32_t)ped}, 1))
+        m = (int)nat_call(g_base, OFF_GET_MOUNT, (uint64_t[]){(uint32_t)ped}, 1);
+    if (!m && pl) m = (int)nat_call(g_base, OFF__GET_SADDLE_HORSE_FOR_PLAYER, (uint64_t[]){(uint32_t)pl}, 1);
+    if (!m && pl) m = (int)nat_call(g_base, OFF__GET_LAST_MOUNT, (uint64_t[]){(uint32_t)pl}, 1);
+    if (!t_exists(m)) m = 0;
+    return m;
+}
+static int t_waypoint(float *o) {
+    SV3 w; memset(&w, 0, sizeof w);
+    if (!nat_ok(H_GET_WAYPOINT_COORDS)) return 0;
+    uint64_t buf[16]; memset(buf, 0, sizeof buf);
+    buf[0] = (uint64_t)(uintptr_t)&w; buf[1] = (uint64_t)(uintptr_t)&w;
+    NativeCtx ctx = {0}; ctx.ret = &w; ctx.argc = 2; ctx.args = buf;
+    ((native_fn)nat_find(H_GET_WAYPOINT_COORDS))(&ctx);
+    if (w.x == 0.0f && w.y == 0.0f) return 0;
+    o[0] = w.x; o[1] = w.y; o[2] = w.z;
+    return 1;
 }
 
 /* ==========================================================================
-   6) command table + dispatch
+   4. data tables  (label + model always same length -> compile check)
    ========================================================================== */
-static void build_cmd_table(void) {
-  int n = 0;
-#define CMD(name, kind, flag, fn) do { g_cmd[n].name = name; g_cmd[n].kind = kind; g_cmd[n].flag = flag; g_cmd[n].run = fn; n++; } while (0)
-  CMD("God Mode",               0, &g_ps.god,            0);
-  CMD("Never Wanted",           0, &g_ps.never_wanted,   0);
-  CMD("Super Run",              0, &g_ps.super_run,      0);
-  CMD("Super Swim",             0, &g_ps.super_swim,     0);
-  CMD("Super Jump",             0, &g_ps.super_jump,     0);
-  CMD("Invisibility",           0, &g_ps.invisible,      0);
-  CMD("Slow Motion",            0, &g_ps.slow_mo,        0);
-  CMD("Unlimited Stamina",      0, &g_ps.inf_stamina,    0);
-  CMD("Unlimited Dead Eye",     0, &g_ps.inf_deadeye,    0);
-  CMD("Player Ignore",          0, &g_ps.ignore,         0);
-  CMD("Remove Satchel",         0, &g_ps.no_satchel,     0);
-  CMD("Heal + Full Cores",      1, 0, act_heal);
-  CMD("Clean Player",           1, 0, act_clean);
-  CMD("Self Kill",              1, 0, act_kill_self);
-  CMD("Horse Bonding Max",      1, 0, act_bond);
-  CMD("Infinite Ammo",          0, &g_ps.inf_ammo,       0);
-  CMD("One Hit Kill",           0, &g_ps.one_hit,        0);
-  CMD("Teleport Gun",           0, &g_ps.tp_gun,         0);
-  CMD("Rapid Fire",             0, &g_ps.rapid_fire,     0);
-  CMD("Perfect Accuracy",       0, &g_ps.accuracy,       0);
-  CMD("Explosive Bullets",      0, &g_ps.explosive,      0);
-  CMD("Give All Weapons",       1, 0, act_give_weapons);
-  CMD("Give All Ammo",          1, 0, act_give_ammo);
-  CMD("Max Upgrade Weapons",    1, 0, act_max_upgrade);
-  CMD("Equip Semi-Auto",        1, 0, act_semiauto);
-  CMD("Equip Best Weapon",      1, 0, act_equip_best);
-  CMD("Dual Wield ON",          1, 0, act_dual_on);
-  CMD("Dual Wield OFF",         1, 0, act_dual_off);
-  CMD("Take All Weapons",       1, 0, act_take_weapons);
-  CMD("Horse God",              0, &g_ps.h_god,          0);
-  CMD("Horse Infinite Stamina", 0, &g_ps.h_stamina,      0);
-  CMD("Horse Invisible",        0, &g_ps.h_invis,        0);
-  CMD("Horse Super Run",        0, &g_ps.h_run,          0);
-  CMD("Freeze Time",            0, &g_ps.freeze_time,    0);
-  CMD("Freeze Weather",         0, &g_ps.freeze_weather, 0);
-  CMD("Add Money (step)",       1, 0, act_money);
-  CMD("Money Step: Cycle",      1, 0, act_money_cycle);
-  CMD("Honor +50",              1, 0, act_hon_up);
-  CMD("Honor -50",              1, 0, act_hon_down);
-  CMD("Honor Max",              1, 0, act_hon_max);
-  CMD("Honor Min",              1, 0, act_hon_min);
-  CMD("Weather: Apply",         1, 0, act_weather);
-  CMD("Weather: Next",          1, 0, act_weather_next);
-  CMD("Time: Night 22:00",      1, 0, act_t_night);
-  CMD("Time: Noon 12:00",       1, 0, act_t_noon);
-  CMD("Time: Dawn 06:00",       1, 0, act_t_dawn);
-  /* ---- ONLINE ---- */
-  CMD("* Loot Chest",           1, 0, ol_loot);
-  CMD("Money Bag x1",           1, 0, ol_money1);
-  CMD("Money Step",             1, 0, ol_money_step);
-  CMD("Money Rain (loop)",      0, &ol_rain_on, 0);
-  CMD("Deer x5",                1, 0, ol_deer);
-  CMD("Bear",                   1, 0, ol_bear);
-  CMD("Cougar",                 1, 0, ol_cougar);
-  CMD("Elk + Moose",            1, 0, ol_elk);
-  CMD("Kill Spawned",           1, 0, ol_kill_all);
-  CMD("Clear Spawned",          1, 0, ol_clear);
-  CMD("XP Loop (deer)",         0, &ol_xploop_on, 0);
-  CMD("XP Stat +500 (loop)",    0, &ol_xpstat_on, 0);
-  CMD("XP Stat +5000",          1, 0, ol_xp_big);
-  CMD("Rank Stat +1",           1, 0, ol_rank_add);
-  CMD("Gold Stat +100",         1, 0, ol_gold_stat);
-#undef CMD
-  g_cmd_n = n;
-}
+#define NTAB(a) ((int)(sizeof(a) / sizeof((a)[0])))
+#define PAIR_OK(lbl, mdl) typedef char chk_##mdl[((sizeof(lbl)/sizeof((lbl)[0])) == (sizeof(mdl)/sizeof((mdl)[0]))) ? 1 : -1]
 
-void patches_activate(int i) {
-  if (i < 0 || i >= g_cmd_n) return;
-  if (g_cmd[i].kind == 0) { if (g_cmd[i].flag) *g_cmd[i].flag = !*g_cmd[i].flag; }
-  else if (g_cmd[i].run) g_cmd[i].run();
-}
-void patches_all_off(void) {
-  for (int i = 0; i < g_cmd_n; i++)
-    if (g_cmd[i].kind == 0 && g_cmd[i].flag) *g_cmd[i].flag = 0;
-}
+static const char *const PRESET_LBL[] = {"Story: Arthur","Story: John","Online: Male","Online: Female"};
+static const char *const PRESET_MDL[] = {"player_zero","player_three","mp_male","mp_female"};
+PAIR_OK(PRESET_LBL, PRESET_MDL);
 
-static char s_msg[96];
-const char *patches_msg(void) { return s_msg; }
-int patches_cmd(const char *line) {
-  char b[96]; int a = 0, c = 0;
-  snprintf(b, sizeof b, "%s", line);
-  for (char *p = b; *p; p++) if (*p == '\r' || *p == '\n') *p = 0;
-  if (!b[0]) return 0;
-  if (sscanf(b, "money %d", &a) == 1)   { patches_money(a);      snprintf(s_msg, sizeof s_msg, "money +$%d", a); return 1; }
-  if (sscanf(b, "weather %d", &a) == 1) { patches_weather(a);    snprintf(s_msg, sizeof s_msg, "weather %d", a); return 1; }
-  if (sscanf(b, "time %d %d", &a, &c) == 2) { patches_time(a, c); snprintf(s_msg, sizeof s_msg, "time %02d:%02d", a, c); return 1; }
-  if (sscanf(b, "honor %d", &a) == 1)   { patches_honor(a);      snprintf(s_msg, sizeof s_msg, "honor %d", a); return 1; }
-  if (!strcmp(b, "heal"))    { act_heal();         strcpy(s_msg, "heal"); return 1; }
-  if (!strcmp(b, "clean"))   { act_clean();        strcpy(s_msg, "clean"); return 1; }
-  if (!strcmp(b, "weapons")) { act_give_weapons(); strcpy(s_msg, "all weapons"); return 1; }
-  if (!strcmp(b, "ammo"))    { act_give_ammo();    strcpy(s_msg, "all ammo"); return 1; }
-  if (!strcmp(b, "upgrade")) { act_max_upgrade();  strcpy(s_msg, "max upgrade"); return 1; }
-  if (!strcmp(b, "off"))     { patches_all_off();  strcpy(s_msg, "all off"); return 1; }
-  if (!strncmp(b, "god ", 4)){ g_ps.god = atoi(b + 4) ? 1 : 0; snprintf(s_msg, sizeof s_msg, "god %d", g_ps.god); return 1; }
-  if (!strncmp(b, "run ", 4)) {
-    const char *q = b + 4;
-    for (int i = 0; i < g_cmd_n; i++)
-      if (strstr(g_cmd[i].name, q)) { patches_activate(i); snprintf(s_msg, sizeof s_msg, "run: %s", g_cmd[i].name); return 1; }
-    snprintf(s_msg, sizeof s_msg, "not found: %s", q); return 1;
-  }
-  if (ol_cmd(b)) { snprintf(s_msg, sizeof s_msg, "%s", ol_msg()); return 1; }
-  snprintf(s_msg, sizeof s_msg, "unknown: %s", b); return 1;
-}
+static const char *const PED_LIST[] = {
+  "A_F_M_ARMCHOLERACORPSE_01","A_F_M_ARMTOWNFOLK_01","A_F_M_ArmTownfolk_02","A_F_M_AsbTownfolk_01",
+  "A_F_M_BTCObeseWomen_01","A_F_M_BiVFancyTravellers_01","A_F_M_BlWTownfolk_01","A_F_M_BlWTownfolk_02",
+  "A_F_M_BlWUpperClass_01","A_F_M_BtcHillbilly_01","A_F_M_BynFancyTravellers_01","A_F_M_FAMILYTRAVELERS_COOL_01",
+  "A_F_M_FAMILYTRAVELERS_WARM_01","A_F_M_GaMHighSociety_01","A_F_M_GriFancyTravellers_01","A_F_M_GuaTownfolk_01",
+  "A_F_M_HtlFancyTravellers_01","A_F_M_LOWERTRAINPASSENGERS_01","A_F_M_LagTownfolk_01","A_F_M_LowerSDTownfolk_01",
+  "A_F_M_LowerSDTownfolk_02","A_F_M_LowerSDTownfolk_03","A_F_M_MIDDLETRAINPASSENGERS_01","A_F_M_MiddleSDTownfolk_01",
+  "A_F_M_MiddleSDTownfolk_02","A_F_M_MiddleSDTownfolk_03","A_F_M_NbxSlums_01","A_F_M_NbxUpperClass_01",
+  "A_F_M_NbxWhore_01","A_F_M_ROUGHTRAVELLERS_01","A_F_M_RhdProstitute_01","A_F_M_RhdTownfolk_01",
+  "A_F_M_RhdTownfolk_02","A_F_M_RhdUpperClass_01","A_F_M_RkrFancyTravellers_01","A_F_M_SDChinatown_01",
+  "A_F_M_SDFancyWhore_01","A_F_M_SDObeseWomen_01","A_F_M_SDSERVERSFORMAL_01","A_F_M_SDSlums_02",
+  "A_F_M_SKPPRISONONLINE_01","A_F_M_SclFancyTravellers_01","A_F_M_StrTownfolk_01","A_F_M_TumTownfolk_01",
+  "A_F_M_TumTownfolk_02","A_F_M_UPPERTRAINPASSENGERS_01","A_F_M_UniCorpse_01","A_F_M_ValProstitute_01",
+  "A_F_M_ValTownfolk_01","A_F_M_VhtProstitute_01","A_F_M_VhtTownfolk_01","A_F_M_WapTownfolk_01",
+  "A_F_O_BlWUpperClass_01","A_F_O_BtcHillbilly_01","A_F_O_GuaTownfolk_01","A_F_O_LagTownfolk_01",
+  "A_F_O_SDChinatown_01","A_F_O_SDUpperClass_01","A_F_O_WAPTOWNFOLK_01","A_M_M_ARMCHOLERACORPSE_01",
+  "A_M_M_ARMDEPUTYRESIDENT_01","A_M_M_ARMTOWNFOLK_01","A_M_M_ASBBOATCREW_01","A_M_M_ASBDEPUTYRESIDENT_01",
+  "A_M_M_ASBMINER_02","A_M_M_ASBMINER_03","A_M_M_ASBTOWNFOLK_01_LABORER","A_M_M_AsbMiner_01",
+  "A_M_M_AsbTownfolk_01","A_M_M_BLWObeseMen_01","A_M_M_BTCObeseMen_01","A_M_M_BiVFancyDRIVERS_01",
+  "A_M_M_BiVFancyTravellers_01","A_M_M_BiVRoughTravellers_01","A_M_M_BiVWorker_01","A_M_M_BlWForeman_01",
+  "A_M_M_BlWLaborer_01","A_M_M_BlWLaborer_02","A_M_M_BlWTownfolk_01","A_M_M_BlWUpperClass_01",
+  "A_M_M_BtcHillbilly_01","A_M_M_BynFancyDRIVERS_01","A_M_M_BynFancyTravellers_01","A_M_M_BynRoughTravellers_01",
+  "A_M_M_BynSurvivalist_01","A_M_M_CARDGAMEPLAYERS_01","A_M_M_CHELONIAN_01","A_M_M_DELIVERYTRAVELERS_COOL_01",
+  "A_M_M_DOMINOESPLAYERS_01","A_M_M_EmRFarmHand_01","A_M_M_FAMILYTRAVELERS_COOL_01","A_M_M_FAMILYTRAVELERS_WARM_01",
+  "A_M_M_FARMTRAVELERS_COOL_01","A_M_M_FARMTRAVELERS_WARM_01","A_M_M_FOREMAN","A_M_M_FiveFingerFilletPlayers_01",
+  "A_M_M_GRIFANCYDRIVERS_01","A_M_M_GaMHighSociety_01","A_M_M_GriFancyTravellers_01","A_M_M_GriRoughTravellers_01",
+  "A_M_M_GriSurvivalist_01","A_M_M_GuaTownfolk_01","A_M_M_HUNTERTRAVELERS_WARM_01","A_M_M_HtlFancyDRIVERS_01",
+  "A_M_M_HtlFancyTravellers_01","A_M_M_HtlRoughTravellers_01","A_M_M_HtlSurvivalist_01","A_M_M_JamesonGuard_01",
+  "A_M_M_LOWERTRAINPASSENGERS_01","A_M_M_LagTownfolk_01","A_M_M_LowerSDTownfolk_01","A_M_M_LowerSDTownfolk_02",
+  "A_M_M_MIDDLETRAINPASSENGERS_01","A_M_M_MOONSHINERS_01","A_M_M_MiddleSDTownfolk_01","A_M_M_MiddleSDTownfolk_02",
+  "A_M_M_MiddleSDTownfolk_03","A_M_M_NEAROUGHTRAVELLERS_01","A_M_M_NbxDockWorkers_01","A_M_M_NbxLaborers_01",
+  "A_M_M_NbxSlums_01","A_M_M_NbxUpperClass_01","A_M_M_RANCHERTRAVELERS_COOL_01","A_M_M_RANCHERTRAVELERS_WARM_01",
+  "A_M_M_RANCHER_01","A_M_M_RHDDEPUTYRESIDENT_01","A_M_M_RHDObeseMen_01","A_M_M_RHDTOWNFOLK_01_LABORER",
+  "A_M_M_RhdForeman_01","A_M_M_RhdTownfolk_01","A_M_M_RhdTownfolk_02","A_M_M_RhdUpperClass_01",
+  "A_M_M_RkrFancyDRIVERS_01","A_M_M_RkrFancyTravellers_01","A_M_M_RkrRoughTravellers_01","A_M_M_RkrSurvivalist_01",
+  "A_M_M_SDChinatown_01","A_M_M_SDDockForeman_01","A_M_M_SDDockWorkers_02","A_M_M_SDFANCYTRAVELLERS_01",
+  "A_M_M_SDLaborers_02","A_M_M_SDObesemen_01","A_M_M_SDROUGHTRAVELLERS_01","A_M_M_SDSERVERSFORMAL_01",
+  "A_M_M_SDSlums_02","A_M_M_STRDEPUTYRESIDENT_01","A_M_M_STRFANCYTOURIST_01","A_M_M_SclFancyDRIVERS_01",
+  "A_M_M_SclFancyTravellers_01","A_M_M_SclRoughTravellers_01","A_M_M_SkpPrisonLine_01","A_M_M_SkpPrisoner_01",
+  "A_M_M_SmHThug_01","A_M_M_StrLaborer_01","A_M_M_StrTownfolk_01","A_M_M_TumTownfolk_01",
+  "A_M_M_TumTownfolk_02","A_M_M_UPPERTRAINPASSENGERS_01","A_M_M_UniBoatCrew_01","A_M_M_UniCoachGuards_01",
+  "A_M_M_UniCorpse_01","A_M_M_UniGunslinger_01","A_M_M_VALCRIMINALS_01","A_M_M_VALDEPUTYRESIDENT_01",
+  "A_M_M_VHTBOATCREW_01","A_M_M_ValFarmer_01","A_M_M_ValLaborer_01","A_M_M_ValTownfolk_01",
+  "A_M_M_ValTownfolk_02","A_M_M_VhtThug_01","A_M_M_VhtTownfolk_01","A_M_M_WapWarriors_01",
+  "A_M_M_armTOWNFOLK_02","A_M_M_asbminer_04","A_M_M_deliverytravelers_warm_01","A_M_M_huntertravelers_cool_01",
+  "A_M_O_BlWUpperClass_01","A_M_O_BtcHillbilly_01","A_M_O_GuaTownfolk_01","A_M_O_LagTownfolk_01",
+  "A_M_O_SDChinatown_01","A_M_O_SDUpperClass_01","A_M_O_WAPTOWNFOLK_01","A_M_Y_ASBMINER_03",
+  "A_M_Y_ASBMINER_04","A_M_Y_AsbMiner_01","A_M_Y_AsbMiner_02","A_M_Y_NbxStreetKids_01",
+  "A_M_Y_NbxStreetKids_Slums_01","A_M_Y_SDStreetKids_Slums_02","A_M_Y_UniCorpse_01","CS_ANGEL",
+  "CS_ANTONYFOREMEN","CS_ARTAPPRAISER","CS_ASBDEPUTY_01","CS_ASHTON",
+  "CS_AberdeenPigFarmer","CS_AberdeenSister","CS_Acrobat","CS_AgnesDowd",
+  "CS_AndersHelgerson","CS_ArchieDown","CS_BATHINGLADIES_01","CS_BLWPHOTOGRAPHER",
+  "CS_BLWWITNESS","CS_BeatenUpCaptain","CS_BivCoachDriver","CS_BrontesButler",
+  "CS_Bubba","CS_CABARETMC","CS_CAJUN","CS_CAVEHERMIT",
+  "CS_CIGCARDGUY","CS_CLEET","CS_COOPER","CS_CanCanMan_01",
+  "CS_Cassidy","CS_ChelonianMaster","CS_ColmODriscoll","CS_CornwallTrainConductor",
+  "CS_DESMOND","CS_DIDSBURY","CS_DOROETHEAWICKLOW","CS_DaveyCallender",
+  "CS_DinoBonesLady","CS_DisguisedDuster_01","CS_DisguisedDuster_02","CS_DisguisedDuster_03",
+  "CS_DrHiggins","CS_DrMalcolmMacIntosh","CS_DusterInformant_01","CS_EDITH_JOHN",
+  "CS_EXCONFEDINFORMANT","CS_EXOTICCOLLECTOR","CS_EagleFlies","CS_EdithDown",
+  "CS_EscapeArtist","CS_EscapeArtistAssistant","CS_FEATHERSTONCHAMBERS","CS_FIGHTREF",
+  "CS_FISHCOLLECTOR","CS_FORMYARTBIGWOMAN","CS_FRANCIS_SINCLAIR","CS_FRENCHMAN_01",
+  "CS_FamousGunslinger_05","CS_FamousGunslinger_06","CS_FeatsOfStrength","CS_Fire_Breather",
+  "CS_GAVIN","CS_GILBERTKNIGHTLY","CS_GLORIA","CS_GermanDaughter",
+  "CS_GermanFather","CS_GermanMother","CS_GermanSon","CS_GrizzledJon",
+  "CS_GuidoMartelli","CS_HAMISH","CS_HERBALIST","CS_HestonJameson",
+  "CS_IANGRAY","CS_JAMIE","CS_JANSON","CS_JOE",
+  "CS_JOHNTHEBAPTISINGMADMAN","CS_Jeb","CS_JoeButler","CS_JohnWeathers",
+  "CS_Jules","CS_KarensJohn_01","CS_LARAMIE","CS_LUCANAPOLI",
+  "CS_LemiuxAssistant","CS_LeviSimon","CS_LillianPowell","CS_LondonderrySon",
+  "CS_MAMAWATSON","CS_MARSHALL_THURWELL","CS_MEDITATINGMONK","CS_MIXEDRACEKID",
+  "CS_MOIRA","CS_MP_AGENT_HIXON","CS_MP_ALFREDO_MONTEZ","CS_MP_AMOS_LANSING",
+  "CS_MP_BOUNTYHUNTER","CS_MP_CLIFF","CS_MP_CRIPPS","CS_MP_DANNYLEE",
+  "CS_MP_GRACE_LANCING","CS_MP_GUS_MACMILLAN","CS_MP_HANS","CS_MP_HARRIET_DAVENPORT",
+  "CS_MP_HORLEY","CS_MP_JEREMIAH_SHAW","CS_MP_JESSICA","CS_MP_JORGE_MONTEZ",
+  "CS_MP_LANGSTON","CS_MP_LEE","CS_MP_LEM","CS_MP_MABEL",
+  "CS_MP_MAGGIE","CS_MP_MARSHALL_DAVIES","CS_MP_MOONSHINER","CS_MP_MRADLER",
+  "CS_MP_OLDMAN_JONES","CS_MP_REVENGE_MARSHALL","CS_MP_SAMSON_FINCH","CS_MP_SETH",
+  "CS_MP_SHAKY","CS_MP_SHERIFFFREEMAN","CS_MP_TEDDYBROWN","CS_MP_TERRANCE",
+  "CS_MP_THE_BOY","CS_MP_TRAVELLINGSALESWOMAN","CS_MP_WENT","CS_MRDEVON",
+  "CS_MRLINTON","CS_MRS_SINCLAIR","CS_MRWAYNE","CS_Magnifico",
+  "CS_Meredith","CS_MeredithsMother","CS_MicahBell","CS_MicahsNemesis",
+  "CS_Mickey","CS_MrsFellows","CS_MrsLondonderry","CS_MrsWeathers",
+  "CS_Mrs_Calhoun","CS_MysteriousStranger","CS_NIAL_WHELAN","CS_NILS",
+  "CS_NbxDrunk","CS_NbxExecuted","CS_NbxPoliceChiefFormal","CS_NicholasTimmins",
+  "CS_NorrisForsythe","CS_ODProstitute","CS_OPERASINGER","CS_PAYTAH",
+  "CS_POORJOE","CS_PRIEST_WEDDING","CS_PinkertonGoon","CS_PoisonWellShaman",
+  "CS_PrincessIsabeau","CS_RAMON_CORTEZ","CS_ROCKYSEVEN_WIDOW","CS_ReverendFortheringham",
+  "CS_RhoDeputy_02","CS_RhodesAssistant","CS_SCOTTGRAY","CS_SDDoctor_01",
+  "CS_SDPRIEST","CS_SDSALOONDRUNK_01","CS_SDStreetKidThief","CS_SD_STREETKID_01",
+  "CS_SD_STREETKID_01A","CS_SD_STREETKID_01B","CS_SD_STREETKID_02","CS_SHERIFFFREEMAN",
+  "CS_SOOTHSAYER","CS_SUNWORSHIPPER","CS_SWAMPWEIRDOSONNY","CS_SheriffOwens",
+  "CS_SwampFreak","CS_SwordDancer","CS_TAXIDERMIST","CS_TINYHERMIT",
+  "CS_TREASUREHUNTER","CS_TigerHandler","CS_TimothyDonahue","CS_TownCrier",
+  "CS_UNIDUSTERJAIL_01","CS_VALDEPUTY_01","CS_VALSHERIFF","CS_VHT_BATHGIRL",
+  "CS_ValPrayingMan","CS_ValProstitute_01","CS_ValProstitute_02","CS_Vampire",
+  "CS_WATSON_01","CS_WATSON_02","CS_WATSON_03","CS_WELSHFIGHTER",
+  "CS_WapitiBoy","CS_WintonHolmes","CS_Wrobel","CS_abe",
+  "CS_abigailroberts","CS_adamgray","CS_albertcakeesquire","CS_albertmason",
+  "CS_angryhusband","CS_angusgeddes","CS_ansel_atherton","CS_archerfordham",
+  "CS_archibaldjameson","CS_balloonoperator","CS_bandbassist","CS_banddrummer",
+  "CS_bandpianist","CS_bandsinger","CS_baptiste","CS_bartholomewbraithwaite",
+  "CS_beaugray","CS_billwilliamson","CS_braithwaitebutler","CS_braithwaitemaid",
+  "CS_braithwaiteservant","CS_brendacrawley","CS_bronte","CS_brotherdorkins",
+  "CS_brynntildon","CS_cancan_01","CS_cancan_02","CS_cancan_03",
+  "CS_cancan_04","CS_captainmonroe","CS_catherinebraithwaite","CS_cattlerustler",
+  "CS_chainprisoner_01","CS_chainprisoner_02","CS_charlessmith","CS_clay",
+  "CS_clive","CS_colfavours","CS_crackpotRobot","CS_crackpotinventor",
+  "CS_creepyoldlady","CS_creolecaptain","CS_creoledoctor","CS_creoleguy",
+  "CS_dalemaroney","CS_davidgeddes","CS_duncangeddes","CS_dutch",
+  "CS_edgarross","CS_edmundlowry","CS_evelynmiller","CS_exconfedsleader_01",
+  "CS_famousgunslinger_01","CS_famousgunslinger_02","CS_famousgunslinger_03","CS_famousgunslinger_04",
+  "CS_forgivenhusband_01","CS_forgivenwife_01","CS_frenchartist","CS_fussar",
+  "CS_garethbraithwaite","CS_genstoryfemale","CS_genstorymale","CS_geraldbraithwaite",
+  "CS_hectorfellowes","CS_henrilemiux","CS_hercule","CS_hobartcrawley",
+  "CS_hoseamatthews","CS_jackmarston","CS_jackmarston_teen","CS_javierescuella",
+  "CS_jimcalloway","CS_jockgray","CS_johnmarston","CS_josiahtrelawny",
+  "CS_karen","CS_kieran","CS_leighgray","CS_lenny",
+  "CS_leon","CS_leostrauss","CS_leviticuscornwall","CS_lillymillet",
+  "CS_marybeth","CS_marylinton","CS_miltonandrews","CS_missMarjorie",
+  "CS_mollyoshea","CS_mradler","CS_mrpearson","CS_mrsadler",
+  "CS_mrsgeddes","CS_mud2bigguy","CS_nbxreceptionist_01","CS_obediahhinton",
+  "CS_oddfellowspinhead","CS_penelopebraithwaite","CS_professorbell","CS_rainsfall",
+  "CS_revswanson","CS_rhodeputy_01","CS_rhodeskidnapvictim","CS_rhodessaloonbouncer",
+  "CS_ringmaster","CS_samaritan","CS_sean","CS_sistercalderon",
+  "CS_slavecatcher","CS_strawberryoutlaw_01","CS_strawberryoutlaw_02","CS_strdeputy_01",
+  "CS_strdeputy_02","CS_strsheriff_01","CS_susangrimshaw","CS_tavishgray",
+  "CS_theodorelevin","CS_thomasdown","CS_tilly","CS_tomdickens",
+  "CS_twinbrother_01","CS_twinbrother_02","CS_twingroupie_01","CS_twingroupie_02",
+  "CS_uncle","CS_valauctionboss_01","CS_warvet","G_F_M_UNIDUSTER_01",
+  "G_M_M_BountyHunters_01","G_M_M_UNIDUSTER_05","G_M_M_UNILANGSTONBOYS_01","G_M_M_UNIMICAHGOONS_01",
+  "G_M_M_UNISWAMP_01","G_M_M_UniAfricanAmericanGang_01","G_M_M_UniBanditos_01","G_M_M_UniBraithwaites_01",
+  "G_M_M_UniBronteGoons_01","G_M_M_UniCornwallGoons_01","G_M_M_UniCriminals_01","G_M_M_UniCriminals_02",
+  "G_M_M_UniDuster_01","G_M_M_UniDuster_02","G_M_M_UniDuster_03","G_M_M_UniDuster_04",
+  "G_M_M_UniGrays_01","G_M_M_UniGrays_02","G_M_M_UniInbred_01","G_M_M_UniMountainMen_01",
+  "G_M_M_UniRanchers_01","G_M_O_UniExConfeds_01","G_M_Y_UNIEXCONFEDS_02","G_M_Y_UniExConfeds_01",
+  "S_F_M_BwmWorker_01","S_F_M_CghWorker_01","S_F_M_MaPWorker_01","S_M_M_ASBCowpoke_01",
+  "S_M_M_ASBDEALER_01","S_M_M_AmbientBlWPolice_01","S_M_M_AmbientLawRural_01","S_M_M_AmbientSDPolice_01",
+  "S_M_M_Army_01","S_M_M_BLWCOWPOKE_01","S_M_M_BLWDEALER_01","S_M_M_BankClerk_01",
+  "S_M_M_Barber_01","S_M_M_BwmWorker_01","S_M_M_CKTWorker_01","S_M_M_COACHTAXIDRIVER_01",
+  "S_M_M_CghWorker_01","S_M_M_CornwallGuard_01","S_M_M_DispatchLawRural_01","S_M_M_DispatchLeaderPolice_01",
+  "S_M_M_DispatchLeaderRural_01","S_M_M_DispatchPolice_01","S_M_M_FussarHenchman_01","S_M_M_GENCONDUCTOR_01",
+  "S_M_M_HOFGuard_01","S_M_M_LiveryWorker_01","S_M_M_MAGICLANTERN_01","S_M_M_MARSHALLSRURAL_01",
+  "S_M_M_MaPWorker_01","S_M_M_MarketVendor_01","S_M_M_MicGuard_01","S_M_M_NBXRIVERBOATDEALERS_01",
+  "S_M_M_NbxRiverBoatGuards_01","S_M_M_ORPGUARD_01","S_M_M_PinLaw_01","S_M_M_RACRAILGUARDS_01",
+  "S_M_M_RHDCOWPOKE_01","S_M_M_RHDDEALER_01","S_M_M_RaCRailWorker_01","S_M_M_SDCOWPOKE_01",
+  "S_M_M_SDDEALER_01","S_M_M_SDTICKETSELLER_01","S_M_M_STRCOWPOKE_01","S_M_M_STRDEALER_01",
+  "S_M_M_SkpGuard_01","S_M_M_StGSailor_01","S_M_M_StrLumberjack_01","S_M_M_Tailor_01",
+  "S_M_M_TrainStationWorker_01","S_M_M_TumDeputies_01","S_M_M_UNIBUTCHERS_01","S_M_M_UniTrainEngineer_01",
+  "S_M_M_UniTrainGuards_01","S_M_M_VALDEALER_01","S_M_M_VALDEPUTY_01","S_M_M_VHTDEALER_01",
+  "S_M_M_ValBankGuards_01","S_M_M_ValCowpoke_01","S_M_O_CKTWorker_01","S_M_Y_Army_01",
+  "S_M_Y_NewspaperBoy_01","S_M_Y_RaCRailWorker_01","U_F_M_BHT_WIFE","U_F_M_CIRCUSWAGON_01",
+  "U_F_M_EMRDAUGHTER_01","U_F_M_FUSSAR1LADY_01","U_F_M_HTLWIFE_01","U_F_M_LagMother_01",
+  "U_F_M_NbxResident_01","U_F_M_RhdNudeWoman_01","U_F_M_RkSHomesteadTenant_01","U_F_M_STORY_BLACKBELLE_01",
+  "U_F_M_STORY_NIGHTFOLK_01","U_F_M_TljBartender_01","U_F_M_TumGeneralStoreOwner_01","U_F_M_VHTBARTENDER_01",
+  "U_F_M_ValTownfolk_01","U_F_M_ValTownfolk_02","U_F_O_Hermit_woman_01","U_F_O_WtCTownfolk_01",
+  "U_F_Y_BRAITHWAITESSECRET_01","U_F_Y_CzPHomesteadDaughter_01","U_M_M_ANNOUNCER_01","U_M_M_APFDeadMan_01",
+  "U_M_M_ARMGENERALSTOREOWNER_01","U_M_M_ARMTRAINSTATIONWORKER_01","U_M_M_ARMUNDERTAKER_01","U_M_M_ARMYTRN4_01",
+  "U_M_M_AsbGunsmith_01","U_M_M_AsbPrisoner_01","U_M_M_AsbPrisoner_02","U_M_M_BHT_BANDITOMINE",
+  "U_M_M_BHT_BANDITOSHACK","U_M_M_BHT_BENEDICTALLBRIGHT","U_M_M_BHT_BLACKWATERHUNT","U_M_M_BHT_LOVER",
+  "U_M_M_BHT_MINEFOREMAN","U_M_M_BHT_NATHANKIRK","U_M_M_BHT_ODRISCOLLDRUNK","U_M_M_BHT_ODRISCOLLMAULED",
+  "U_M_M_BHT_ODRISCOLLSLEEPING","U_M_M_BHT_OLDMAN","U_M_M_BHT_OUTLAWMAULED","U_M_M_BHT_SAINTDENISSALOON",
+  "U_M_M_BHT_SHACKESCAPE","U_M_M_BHT_SKINNERBROTHER","U_M_M_BHT_SKINNERSEARCH","U_M_M_BHT_STRAWBERRYDUEL",
+  "U_M_M_BULLETCATCHVOLUNTEER_01","U_M_M_BiVForeman_01","U_M_M_BlWTrainStationWorker_01","U_M_M_BwmStablehand_01",
+  "U_M_M_CAJHOMESTEAD_01","U_M_M_CHELONIANJUMPER_01","U_M_M_CHELONIANJUMPER_02","U_M_M_CHELONIANJUMPER_03",
+  "U_M_M_CHELONIANJUMPER_04","U_M_M_CKTManager_01","U_M_M_CORNWALLDRIVER_01","U_M_M_CRDHOMESTEADTENANT_02",
+  "U_M_M_CRDWITNESS_01","U_M_M_CircusWagon_01","U_M_M_CrDHomesteadTenant_01","U_M_M_CreoleCaptain_01",
+  "U_M_M_CzPHomesteadFather_01","U_M_M_DorHomesteadHusband_01","U_M_M_EXECUTIONER_01","U_M_M_EmRFarmHand_03",
+  "U_M_M_EmRFather_01","U_M_M_FATDUSTER_01","U_M_M_FINALE2_AA_UPPERCLASS_01","U_M_M_GAMDoorman_01",
+  "U_M_M_GalaStringQuartet_01","U_M_M_GalaStringQuartet_02","U_M_M_GalaStringQuartet_03","U_M_M_GalaStringQuartet_04",
+  "U_M_M_HHRRANCHER_01","U_M_M_HTLHUSBAND_01","U_M_M_HtlForeman_01","U_M_M_HtlRancherBounty_01",
+  "U_M_M_ISLBUM_01","U_M_M_LNSOUTLAW_01","U_M_M_LNSOUTLAW_02","U_M_M_LNSOUTLAW_04",
+  "U_M_M_LnSWorker_01","U_M_M_LnSWorker_02","U_M_M_LnSWorker_03","U_M_M_LnSWorker_04",
+  "U_M_M_LrsHomesteadTenant_01","U_M_M_MFRRANCHER_01","U_M_M_MUD3PIMP_01","U_M_M_NBXGraverobber_01",
+  "U_M_M_NBXGraverobber_02","U_M_M_NBXGraverobber_03","U_M_M_NBXGraverobber_04","U_M_M_NBXGraverobber_05",
+  "U_M_M_NBXLiveryWorker_01","U_M_M_NBXRIVERBOATPITBOSS_01","U_M_M_NBXRIVERBOATTARGET_01","U_M_M_NBXShadyDealer_01",
+  "U_M_M_NbxBankerBounty_01","U_M_M_NbxBartender_01","U_M_M_NbxBartender_02","U_M_M_NbxBoatTicketSeller_01",
+  "U_M_M_NbxBronteAsc_01","U_M_M_NbxBronteGoon_01","U_M_M_NbxBronteSecForm_01","U_M_M_NbxGeneralStoreOwner_01",
+  "U_M_M_NbxGunsmith_01","U_M_M_NbxMusician_01","U_M_M_NbxPriest_01","U_M_M_NbxResident_01",
+  "U_M_M_NbxResident_02","U_M_M_NbxResident_03","U_M_M_NbxResident_04","U_M_M_NbxSkiffDriver_01",
+  "U_M_M_ODDFELLOWPARTICIPANT_01","U_M_M_ODriscollBrawler_01","U_M_M_ORPGUARD_01","U_M_M_RHDDOCTOR_01",
+  "U_M_M_RIODONKEYRIDER_01","U_M_M_RKFRANCHER_01","U_M_M_RKRDONKEYRIDER_01","U_M_M_RWFRANCHER_01",
+  "U_M_M_RaCForeman_01","U_M_M_RaCQuarterMaster_01","U_M_M_RhdBackupDeputy_01","U_M_M_RhdBackupDeputy_02",
+  "U_M_M_RhdBartender_01","U_M_M_RhdFiddlePlayer_01","U_M_M_RhdGenStoreOwner_01","U_M_M_RhdGenStoreOwner_02",
+  "U_M_M_RhdGunsmith_01","U_M_M_RhdPreacher_01","U_M_M_RhdSheriff_01","U_M_M_RhdTrainStationWorker_01",
+  "U_M_M_RhdUndertaker_01","U_M_M_SDBANKGUARD_01","U_M_M_SDCUSTOMVENDOR_01","U_M_M_SDEXOTICSSHOPKEEPER_01",
+  "U_M_M_SDPHOTOGRAPHER_01","U_M_M_SDPoliceChief_01","U_M_M_SDSTRONGWOMANASSISTANT_01","U_M_M_SDTRAPPER_01",
+  "U_M_M_SDWEALTHYTRAVELLER_01","U_M_M_SHACKSERIALKILLER_01","U_M_M_SHACKTWIN_01","U_M_M_SHACKTWIN_02",
+  "U_M_M_SKINNYOLDGUY_01","U_M_M_STORY_ARMADILLO_01","U_M_M_STORY_CHELONIAN_01","U_M_M_STORY_EMERALDRANCH_01",
+  "U_M_M_STORY_SDSTATUE_01","U_M_M_STORY_TUMBLEWEED_01","U_M_M_STRWELCOMECENTER_01","U_M_M_StrFreightStationOwner_01",
+  "U_M_M_StrGenStoreOwner_01","U_M_M_StrSherriff_01","U_M_M_TUMTRAINSTATIONWORKER_01","U_M_M_TumBartender_01",
+  "U_M_M_TumButcher_01","U_M_M_TumGunsmith_01","U_M_M_UNIDUSTERHENCHMAN_01","U_M_M_UNIDUSTERHENCHMAN_02",
+  "U_M_M_UNIDUSTERHENCHMAN_03","U_M_M_UNIONLEADER_01","U_M_M_UNIONLEADER_02","U_M_M_UniBountyHunter_01",
+  "U_M_M_UniBountyHunter_02","U_M_M_UniDusterLeader_01","U_M_M_UniExConfedsBounty_01","U_M_M_UniPeepingTom_01",
+  "U_M_M_VALBUTCHER_01","U_M_M_VALTHEMAN_01","U_M_M_ValAuctionForman_01","U_M_M_ValAuctionForman_02",
+  "U_M_M_ValBarber_01","U_M_M_ValBartender_01","U_M_M_ValBearTrap_01","U_M_M_ValDoctor_01",
+  "U_M_M_ValGenStoreOwner_01","U_M_M_ValGunsmith_01","U_M_M_ValHotelOwner_01","U_M_M_ValPokerPlayer_01",
+  "U_M_M_ValPokerPlayer_02","U_M_M_ValPoopingMan_01","U_M_M_ValSheriff_01","U_M_M_ValTownfolk_01",
+  "U_M_M_ValTownfolk_02","U_M_M_VhtStationClerk_01","U_M_M_WAPOFFICIAL_01","U_M_M_WaLGENERALSTOREOWNER_01",
+  "U_M_M_WtCCowboy_04","U_M_M_lnsoutlaw_03","U_M_M_story_CANNIBAL_01","U_M_M_story_COPPERHEAD_01",
+  "U_M_M_story_CREEPER_01","U_M_M_story_HUNTER_01","U_M_M_story_MANZANITA_01","U_M_M_story_MURFEE_01",
+  "U_M_M_story_PIGFARM_01","U_M_M_story_PRINCESS_01","U_M_M_story_REDHARLOW_01","U_M_M_story_RHODES_01",
+  "U_M_M_story_SPECTRE_01","U_M_M_story_TREASURE_01","U_M_M_story_VALENTINE_01","U_M_O_ARMBARTENDER_01",
+  "U_M_O_AsbSheriff_01","U_M_O_BHT_DOCWORMWOOD","U_M_O_BLWPHOTOGRAPHER_01","U_M_O_BlWBartender_01",
+  "U_M_O_BlWGeneralStoreOwner_01","U_M_O_BlWPoliceChief_01","U_M_O_CMRCIVILWARCOMMANDO_01","U_M_O_CaJHomestead_01",
+  "U_M_O_MaPWiseOldMan_01","U_M_O_OLDCAJUN_01","U_M_O_PSHRancher_01","U_M_O_RigTrainStationWorker_01",
+  "U_M_O_ValBartender_01","U_M_O_VhTExoticShopkeeper_01","U_M_Y_CZPHOMESTEADSON_04","U_M_Y_CZPHOMESTEADSON_05",
+  "U_M_Y_CajHomeStead_01","U_M_Y_CzPHomesteadSon_01","U_M_Y_CzPHomesteadSon_02","U_M_Y_CzPHomesteadSon_03",
+  "U_M_Y_DuelListBounty_01","U_M_Y_EmRSon_01","U_M_Y_HtlWorker_01","U_M_Y_HtlWorker_02",
+  "U_M_Y_ShackStarvingKid_01",
+};
 
-/* ==========================================================================
-   7) menu (pad poll), cmds.txt dump, detour hook, plugin entrypoints
-   ========================================================================== */
-static void notify(const char *fmt, ...) {
-  OrbisNotificationRequest req; memset(&req, 0, sizeof req);
-  va_list ap; va_start(ap, fmt); vsnprintf(req.message, sizeof req.message, fmt, ap); va_end(ap);
-  req.type = NotificationRequest; req.useIconImageUri = 1; req.targetId = -1;
-  snprintf(req.iconUri, sizeof req.iconUri, "%s", TEX_ICON_SYSTEM);
-  sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
-}
+static const char *const ANIMAL_LIST[] = {
+  "A_C_Alligator_01","A_C_Alligator_02","A_C_Alligator_03","A_C_Armadillo_01",
+  "A_C_Badger_01","A_C_Bat_01","A_C_BearBlack_01","A_C_Bear_01",
+  "A_C_Beaver_01","A_C_BigHornRam_01","A_C_BlueJay_01","A_C_BoarLegendary_01",
+  "A_C_Boar_01","A_C_Buck_01","A_C_Buffalo_01","A_C_Buffalo_Tatanka_01",
+  "A_C_Bull_01","A_C_CaliforniaCondor_01","A_C_Cardinal_01","A_C_CarolinaParakeet_01",
+  "A_C_Cat_01","A_C_CedarWaxwing_01","A_C_Chicken_01","A_C_Chipmunk_01",
+  "A_C_Cormorant_01","A_C_Cougar_01","A_C_Cougar_03","A_C_Cow",
+  "A_C_Coyote_01","A_C_Crab_01","A_C_CraneWhooping_01","A_C_Crawfish_01",
+  "A_C_Crow_01","A_C_Deer_01","A_C_DogAmericanFoxhound_01","A_C_DogAustralianSheperd_01",
+  "A_C_DogBluetickCoonhound_01","A_C_DogCatahoulaCur_01","A_C_DogChesBayRetriever_01","A_C_DogCollie_01",
+  "A_C_DogHobo_01","A_C_DogHound_01","A_C_DogHusky_01","A_C_DogLab_01",
+  "A_C_DogLion_01","A_C_DogPoodle_01","A_C_DogRufus_01","A_C_DogStreet_01",
+  "A_C_Donkey","A_C_Donkey_01","A_C_Duck_01","A_C_EAGLE_01",
+  "A_C_Egret_01","A_C_Elk_01","A_C_FishBluegil_01_ms","A_C_FishBluegil_01_sm",
+  "A_C_FishBullHeadCat_01_ms","A_C_FishBullHeadCat_01_sm","A_C_FishChainPickerel_01_ms","A_C_FishChainPickerel_01_sm",
+  "A_C_FishChannelCatfish_01_XL","A_C_FishChannelCatfish_01_lg","A_C_FishLakeSturgeon_01_lg","A_C_FishLargeMouthBass_01_lg",
+  "A_C_FishLargeMouthBass_01_ms","A_C_FishLongNoseGar_01_lg","A_C_FishMuskie_01_lg","A_C_FishNorthernPike_01_lg",
+  "A_C_FishPerch_01_ms","A_C_FishPerch_01_sm","A_C_FishRainbowTrout_01_lg","A_C_FishRainbowTrout_01_ms",
+  "A_C_FishRedfinPickerel_01_ms","A_C_FishRedfinPickerel_01_sm","A_C_FishRockBass_01_ms","A_C_FishRockBass_01_sm",
+  "A_C_FishSalmonSockeye_01_lg","A_C_FishSalmonSockeye_01_ml","A_C_FishSalmonSockeye_01_ms","A_C_FishSmallMouthBass_01_lg",
+  "A_C_FishSmallMouthBass_01_ms","A_C_Fox_01","A_C_FrogBull_01","A_C_GilaMonster_01",
+  "A_C_Goat_01","A_C_GooseCanada_01","A_C_Hawk_01","A_C_Heron_01",
+  "A_C_IguanaDesert_01","A_C_Iguana_01","A_C_Javelina_01","A_C_LionMangy_01",
+  "A_C_Loon_01","A_C_Moose_01","A_C_Muskrat_01","A_C_Oriole_01",
+  "A_C_Owl_01","A_C_Ox_01","A_C_PantherLegendaryr_01","A_C_Panther_01",
+  "A_C_Parrot_01","A_C_Pelican_01","A_C_Pheasant_01","A_C_Pig_01",
+  "A_C_Pigeon","A_C_Possum_01","A_C_PrairieChicken_01","A_C_Pronghorn_01",
+  "A_C_Quail_01","A_C_Rabbit_01","A_C_Raccoon_01","A_C_Rat_01",
+  "A_C_Raven_01","A_C_RedFootedBooby_01","A_C_Robin_01","A_C_Rooster_01",
+  "A_C_RoseateSpoonbill_01","A_C_Seagull_01","A_C_SharkHammerhead_01","A_C_SharkTiger",
+  "A_C_Sheep_01","A_C_Skunk_01","A_C_SnakeBlackTailRattle_01","A_C_SnakeFerDeLance_01",
+  "A_C_SnakeRedBoa10ft_01","A_C_SnakeRedBoa_01","A_C_SnakeWater_01","A_C_Snake_01",
+  "A_C_SongBird_01","A_C_Sparrow_01","A_C_Spot_Gang_Charles","A_C_Squirrel_01",
+  "A_C_Toad_01","A_C_TurkeyWild_01","A_C_Turkey_01","A_C_Turkey_02",
+  "A_C_TurtleSea_01","A_C_TurtleSnapping_01","A_C_Vulture_01","A_C_Wolf",
+  "A_C_Wolf_Medium","A_C_Wolf_Small","A_C_Woodpecker_01","A_C_Woodpecker_02",
+};
 
-/* --- libScePad (dynamic: sceKernelLoadStartModule + sceKernelDlsym) --- */
-typedef int (*pad_open_t)(int, int, int, void *);
-typedef int (*pad_read_t)(int, void *);
-static pad_open_t pPadOpen = NULL;
-static pad_read_t pPadRead = NULL;
-static int g_pad = -1, g_pad_ok = 0;
+static const char *const HORSE_LIST[] = {
+  "A_C_HORSE_MISSOURIFOXTROTTER_BLUEROAN","A_C_HORSE_MISSOURIFOXTROTTER_DAPPLEGREY","A_C_HORSE_MUSTANG_BLACKOVERO",
+  "A_C_HORSE_MUSTANG_BUCKSKIN","A_C_HORSE_MUSTANG_CHESTNUTTOVERO","A_C_HORSE_MUSTANG_REDDUNOVERO",
+  "A_C_HORSE_TURKOMAN_BLACK","A_C_HORSE_TURKOMAN_CHESTNUT","A_C_HORSE_TURKOMAN_GREY",
+  "A_C_HORSE_TURKOMAN_PERLINO","A_C_Horse_AmericanPaint_Greyovero","A_C_Horse_AmericanPaint_Overo",
+  "A_C_Horse_AmericanPaint_SplashedWhite","A_C_Horse_AmericanPaint_Tobiano","A_C_Horse_AmericanStandardbred_Black",
+  "A_C_Horse_AmericanStandardbred_Buckskin","A_C_Horse_AmericanStandardbred_Lightbuckskin","A_C_Horse_AmericanStandardbred_PalominoDapple",
+  "A_C_Horse_AmericanStandardbred_SilverTailBuckskin","A_C_Horse_Andalusian_DarkBay","A_C_Horse_Andalusian_Perlino",
+  "A_C_Horse_Andalusian_RoseGray","A_C_Horse_Appaloosa_BlackSnowflake","A_C_Horse_Appaloosa_Blanket",
+  "A_C_Horse_Appaloosa_BrownLeopard","A_C_Horse_Appaloosa_FewSpotted_PC","A_C_Horse_Appaloosa_Leopard",
+  "A_C_Horse_Appaloosa_LeopardBlanket","A_C_Horse_Arabian_Black","A_C_Horse_Arabian_Grey",
+  "A_C_Horse_Arabian_RedChestnut","A_C_Horse_Arabian_RedChestnut_PC","A_C_Horse_Arabian_RoseGreyBay",
+  "A_C_Horse_Arabian_WarpedBrindle_PC","A_C_Horse_Arabian_White","A_C_Horse_Ardennes_BayRoan",
+  "A_C_Horse_Ardennes_IronGreyRoan","A_C_Horse_Ardennes_StrawberryRoan","A_C_Horse_Belgian_BlondChestnut",
+  "A_C_Horse_Belgian_MealyChestnut","A_C_Horse_Breton_GrulloDun","A_C_Horse_Breton_MealyDappleBay",
+  "A_C_Horse_Breton_RedRoan","A_C_Horse_Breton_Sealbrown","A_C_Horse_Breton_Sorrel",
+  "A_C_Horse_Breton_SteelGrey","A_C_Horse_Buell_WarVets","A_C_Horse_Criollo_Baybrindle",
+  "A_C_Horse_Criollo_Bayframeovero","A_C_Horse_Criollo_Blueroanovero","A_C_Horse_Criollo_Dun",
+  "A_C_Horse_Criollo_Marblesabino","A_C_Horse_Criollo_Sorrelovero","A_C_Horse_DutchWarmblood_ChocolateRoan",
+  "A_C_Horse_DutchWarmblood_SealBrown","A_C_Horse_DutchWarmblood_SootyBuckskin","A_C_Horse_EagleFlies",
+  "A_C_Horse_Gang_Bill","A_C_Horse_Gang_Charles","A_C_Horse_Gang_Charles_EndlessSummer",
+  "A_C_Horse_Gang_Hosea","A_C_Horse_Gang_Javier","A_C_Horse_Gang_John",
+  "A_C_Horse_Gang_Karen","A_C_Horse_Gang_Kieran","A_C_Horse_Gang_Lenny",
+  "A_C_Horse_Gang_Micah","A_C_Horse_Gang_Sadie","A_C_Horse_Gang_Sadie_EndlessSummer",
+  "A_C_Horse_Gang_Sean","A_C_Horse_Gang_Trelawney","A_C_Horse_Gang_Uncle",
+  "A_C_Horse_Gang_Uncle_EndlessSummer","A_C_Horse_Gang_arthur","A_C_Horse_GypsyCob_PalominoBlagdon",
+  "A_C_Horse_GypsyCob_Piebald","A_C_Horse_GypsyCob_Skewbald","A_C_Horse_GypsyCob_SplashedBay",
+  "A_C_Horse_GypsyCob_SplashedPiebald","A_C_Horse_GypsyCob_WhiteBlagdon","A_C_Horse_HungarianHalfbred_DarkDappleGrey",
+  "A_C_Horse_HungarianHalfbred_FlaxenChestnut","A_C_Horse_HungarianHalfbred_LiverChestnut","A_C_Horse_HungarianHalfbred_PiebaldTobiano",
+  "A_C_Horse_John_EndlessSummer","A_C_Horse_KentuckySaddle_Black","A_C_Horse_KentuckySaddle_ButterMilkBuckskin_PC",
+  "A_C_Horse_KentuckySaddle_ChestnutPinto","A_C_Horse_KentuckySaddle_Grey","A_C_Horse_KentuckySaddle_SilverBay",
+  "A_C_Horse_Kladruber_Black","A_C_Horse_Kladruber_Cremello","A_C_Horse_Kladruber_Dapplerosegrey",
+  "A_C_Horse_Kladruber_Grey","A_C_Horse_Kladruber_Silver","A_C_Horse_Kladruber_White",
+  "A_C_Horse_MP_Mangy_Backup","A_C_Horse_MissouriFoxTrotter_AmberChampagne","A_C_Horse_MissouriFoxTrotter_Blacktovero",
+  "A_C_Horse_MissouriFoxTrotter_Buckskinbrindle","A_C_Horse_MissouriFoxTrotter_SableChampagne","A_C_Horse_MissouriFoxTrotter_SilverDapplePinto",
+  "A_C_Horse_Morgan_Bay","A_C_Horse_Morgan_BayRoan","A_C_Horse_Morgan_FlaxenChestnut",
+  "A_C_Horse_Morgan_LiverChestnut_PC","A_C_Horse_Morgan_Palomino","A_C_Horse_MurfreeBrood_Mange_01",
+  "A_C_Horse_MurfreeBrood_Mange_02","A_C_Horse_MurfreeBrood_Mange_03","A_C_Horse_Mustang_GoldenDun",
+  "A_C_Horse_Mustang_GrulloDun","A_C_Horse_Mustang_TigerStripedBay","A_C_Horse_Mustang_WildBay",
+  "A_C_Horse_Nokota_BlueRoan","A_C_Horse_Nokota_ReverseDappleRoan","A_C_Horse_Nokota_WhiteRoan",
+  "A_C_Horse_NorfolkRoadster_Black","A_C_Horse_NorfolkRoadster_DappledBuckskin","A_C_Horse_NorfolkRoadster_PiebaldRoan",
+  "A_C_Horse_NorfolkRoadster_RoseGrey","A_C_Horse_NorfolkRoadster_SpeckledGrey","A_C_Horse_NorfolkRoadster_SpottedTricolor",
+  "A_C_Horse_Shire_DarkBay","A_C_Horse_Shire_LightGrey","A_C_Horse_Shire_RavenBlack",
+  "A_C_Horse_SuffolkPunch_RedChestnut","A_C_Horse_SuffolkPunch_Sorrel","A_C_Horse_TennesseeWalker_BlackRabicano",
+  "A_C_Horse_TennesseeWalker_Chestnut","A_C_Horse_TennesseeWalker_DappleBay","A_C_Horse_TennesseeWalker_FlaxenRoan",
+  "A_C_Horse_TennesseeWalker_GoldPalomino_PC","A_C_Horse_TennesseeWalker_MahoganyBay","A_C_Horse_TennesseeWalker_RedRoan",
+  "A_C_Horse_Thoroughbred_BlackChestnut","A_C_Horse_Thoroughbred_BloodBay","A_C_Horse_Thoroughbred_Brindle",
+  "A_C_Horse_Thoroughbred_DappleGrey","A_C_Horse_Thoroughbred_ReverseDappleBlack","A_C_Horse_Turkoman_DarkBay",
+  "A_C_Horse_Turkoman_Gold","A_C_Horse_Turkoman_Silver","A_C_Horse_Winter02_01",
+};
 
-static int pad_init(void) {
-  if (g_pad_ok) return 1;
-  uint64_t res = 0;
-  uint32_t h = sceKernelLoadStartModule("libScePad.sprx", 0, NULL, 0, NULL, &res);
-  if ((int32_t)h < 0) return 0;
-  void *sym = NULL;
-  if (sceKernelDlsym((int32_t)h, "scePadOpen", &sym) < 0 || !sym) return 0;
-  pPadOpen = (pad_open_t)sym;
-  sym = NULL;
-  if (sceKernelDlsym((int32_t)h, "scePadReadState", &sym) < 0 || !sym) return 0;
-  pPadRead = (pad_read_t)sym;
-  if (pPadOpen) {
-    g_pad = pPadOpen(1, 0, 0, NULL);
-    if (g_pad < 0) g_pad = pPadOpen(0, 0, 0, NULL);
-  }
-  g_pad_ok = (g_pad >= 0 && pPadRead != NULL);
-  return g_pad_ok;
-}
+/* verified wagon models from ALL_rdr2_strings.txt (40) */
+static const char *const WAGON_LBL[] = {
+  "Stagecoach 001x","Stagecoach 002x","Stagecoach 003x","Stagecoach 004x","Stagecoach 004_2x","Stagecoach 005x",
+  "Stagecoach 006x","Coach 2","Coach 3","Coach 4","Coach 5","Coach 6",
+  "Chuckwagon 000x","Chuckwagon 002x","Armored Car 01x","Armored Car 03x","Armoured Wagon 01x","Bounty Wagon",
+  "Police Wagon 01x","Police Gatling Wagon","Prison Wagon 01x","Gatling Chuckwagon","Circus Wagon 01x","Circus Wagon 02x",
+  "Dairy Wagon 01x","Doc Wagon 01x","Traveller Wagon 01x","Work Wagon 01x","Wagon 05x 2","Oil Wagon 01x",
+  "Oil Wagon 02x","Supply Wagon","Supply Wagon 2","Coal Wagon","Coal Hopper 01x","Mine Cart 01x",
+  "Army Supply Wagon","Wagon 03 (cut)","Wagon 04 (cut)","Wagon 06 (cut)",
+};
+static const char *const WAGON_MDL[] = {
+  "stagecoach001x","stagecoach002x","stagecoach003x","stagecoach004x","stagecoach004_2x","stagecoach005x",
+  "stagecoach006x","coach2","coach3","coach4","coach5","coach6",
+  "chuckwagon000x","chuckwagon002x","armoredCar01x","armoredCar03x","wagonarmoured01x","bountywagon01x",
+  "policewagon01x","policeWagongatling01x","wagonPrison01x","gatchuck_2","wagonCircus01x","wagonCircus02x",
+  "wagondairy01x","wagondoc01x","wagontraveller01x","wagonwork01x","wagon05x_2","oilWagon01x",
+  "oilWagon02x","supplywagon","supplywagon2","coal_wagon","coalHopper01x","mineCart01x",
+  "ArmySupplyWagon","coach3_cutscene","chuckwagon000x","chuckwagon002x",
+};
+PAIR_OK(WAGON_LBL, WAGON_MDL);
 
-static uint32_t pad_read(void) {
-  if (!g_pad_ok) return 0;
-  uint8_t buf[0x40]; memset(buf, 0, sizeof buf);
-  if (pPadRead(g_pad, buf) < 0) return 0;
-  uint32_t b; memcpy(&b, buf, 4);
-  return b;
-}
+static const char *const BOAT_LBL[] = {
+  "Steam Boat","Rowboat","Swamp Rowboat","Swamp Rowboat 02","Canoe","Canoe with Tree Trunk",
+  "Pirogue","Pirogue 2","Keelboat","Guama Ship 02","NBD Guama Ship","NBD Guama Ship 2",
+  "Turbine Boat","Horse Boat","RC Boat","Hot Air Balloon","Breach Cannon","Gatling Gun",
+  "Maxim Gatling","Hotchkiss Cannon","Smuggler 02","Steamer Dummy","Mine Cart","Trolley 01x",
+};
+static const char *const BOAT_MDL[] = {
+  "boatsteam02x","rowboat","rowboatSwamp","rowboatSwamp02","canoe","canoeTreeTrunk",
+  "pirogue","pirogue2","keelboat","ship_guama02","ship_nbdGuama","ship_nbdGuama2",
+  "turbineboat","horseBoat","rcBoat","hotAirBalloon01","breach_cannon","gatling_gun",
+  "gatlingMaxim02","hotchkiss_cannon","smuggler02","steamerDummy","mineCart01x","trolley01x",
+};
+PAIR_OK(BOAT_LBL, BOAT_MDL);
 
-#define B_UP     0x0010u
-#define B_RIGHT  0x0020u
-#define B_DOWN   0x0040u
-#define B_LEFT   0x0080u
-#define B_L1     0x0400u
-#define B_R1     0x0800u
-#define B_CIRCLE 0x2000u
-#define B_CROSS  0x4000u
+static const char *const TRAIN_LBL[] = {
+  "North Steamer 01x","North Coal Car","North Flatcar","North Passenger 01x","North Passenger 03x","Winter Steamer",
+  "Winter Coal Car","Private Armoured","Private Baggage 01x","Private Boxcar 01x","Private Boxcar 02x","Private Boxcar 04x",
+  "Private Coal Car 01x","Private Dining 01x","Private Flatcar 01x","Private Open Sleeper 01x","Private Open Sleeper 02x","Private Passenger 01x",
+  "Private Rooms 01x","Private Steamer 01x","Private Observation Car","Caboose","Midland Boxcar","Midland Refrigerator Car",
+};
+static const char *const TRAIN_MDL[] = {
+  "northsteamer01x","northcoalcar01x","northflatcar01x","northpassenger01x","northpassenger03x","winterSteamer",
+  "wintercoalcar","privateArmoured","privatebaggage01x","privateboxcar01x","privateboxcar02x","privateboxcar04x",
+  "privatecoalcar01x","privatedining01x","privateflatcar01x","privateopensleeper01x","privateopensleeper02x","privatepassenger01x",
+  "privaterooms01x","privatesteamer01x","privateObservationcar","caboose01x","midlandboxcar05x","midlandrefrigeratorcar",
+};
+PAIR_OK(TRAIN_LBL, TRAIN_MDL);
 
-static uint32_t read_buttons(void) {
-  if (g_pad_ok) return pad_read();
-  uint32_t b = 0;
-  if (patches_ctrl_p(0x17BEC168u)) b |= B_R1;
-  if (patches_ctrl_p(0x156F7119u)) b |= B_CIRCLE;
-  if (patches_ctrl_p(0x6319DB71u)) b |= B_UP;
-  if (patches_ctrl_p(0x05CA7C52u)) b |= B_DOWN;
-  if (patches_ctrl_p(0xC7B5340Au)) b |= B_CROSS;
-  return b;
-}
+static const char *const LEGA_LBL[] = {
+  "Bharati Grizzly Bear","Cogi Boar","Cross Fox","Emerald Wolf","Ghost Panther","Giaguaro Panther",
+  "Golden Spirit Bear","Icahi Boar","Iguga Cougar","Inahme Elk","Katata Elk","Knight Moose",
+  "Marble Fox","Maza Cougar","Midnight Paw Coyote","Milk Coyote",
+};
+static const char *const LEGA_MDL[] = {
+  "A_C_Bear_01","A_C_BoarLegendary_01","A_C_Fox_01","A_C_Wolf_Medium","A_C_Panther_01","A_C_PantherLegendaryr_01",
+  "A_C_Bear_01","A_C_BoarLegendary_01","A_C_Cougar_03","A_C_Elk_01","A_C_Elk_01","A_C_Moose_01",
+  "A_C_Fox_01","A_C_Cougar_01","A_C_Coyote_01","A_C_Coyote_01",
+};
+PAIR_OK(LEGA_LBL, LEGA_MDL);
 
-static int s_open = 0, s_sel = 0, s_combo = 0;
-static uint32_t s_prev = 0;
+static const char *const LEGB_LBL[] = {
+  "Moon Beaver","Moonstone Wolf","Mud Runner Buck","Night Beaver","Nightwalker Panther","Onyx Wolf",
+  "Ota Fox","Owiza Bear","Ozula Elk","Payta Bison","Red Streak Coyote","Ridgeback Spirit Bear",
+  "Ruddy Moose","Sapa Cougar","Shadow Buck","Snow Buck",
+};
+static const char *const LEGB_MDL[] = {
+  "A_C_Beaver_01","A_C_Wolf_Medium","A_C_Buck_01","A_C_Beaver_01","A_C_PantherLegendaryr_01","A_C_Wolf",
+  "A_C_Fox_01","A_C_BearBlack_01","A_C_Elk_01","A_C_Buffalo_Tatanka_01","A_C_Coyote_01","A_C_Bear_01",
+  "A_C_Moose_01","A_C_Cougar_03","A_C_Buck_01","A_C_Buck_01",
+};
+PAIR_OK(LEGB_LBL, LEGB_MDL);
 
-static void say_sel(void) {
-  notify("%d/%d > %s", s_sel + 1, g_cmd_n, g_cmd[s_sel].name);
-}
+static const char *const LEGC_LBL[] = {
+  "Snowflake Moose","Sun Gator","Tatanka Bison","Teca Gator","Wakpa Boar","Winyan Bison",
+  "Zizi Beaver","Banded Gator","Bull Gator","Iwakta Panther","Legendary White Bison","Chalk Horn Ram",
+  "Gabbro Horn Ram","Granite Horn Ram","Rutile Horn Ram",
+};
+static const char *const LEGC_MDL[] = {
+  "A_C_Moose_01","A_C_Alligator_02","A_C_Buffalo_Tatanka_01","A_C_Alligator_03","A_C_BoarLegendary_01","A_C_Buffalo_Tatanka_01",
+  "A_C_Beaver_01","A_C_Alligator_01","A_C_Alligator_03","A_C_Panther_01","A_C_Buffalo_Tatanka_01","A_C_BigHornRam_01",
+  "A_C_BigHornRam_01","A_C_BigHornRam_01","A_C_BigHornRam_01",
+};
+PAIR_OK(LEGC_LBL, LEGC_MDL);
 
-static void menu_frame(uint32_t b) {
-  if (g_cmd_n <= 0) return;
-  uint32_t jp = b & ~s_prev;
-  s_prev = b;
+static const char *const TRAVEL_LBL[] = {
+  "Valentine","Strawberry","Rhodes","Emerald Ranch","Saint Denis","Van Horn","Annesburg","Colter",
+  "Horseshoe Overlook","Clemens Point","Shady Belle","Lagras","Beaver Hollow","Wapiti Reservation","Blackwater",
+  "Beecher's Hope","MacFarlane's Ranch","Armadillo","Tumbleweed","Manzanita Post","Sisika Island","Guarma",
+  "Fort Wallace","Mount Hagen",
+};
+static const float TRAVEL_XYZ[][3] = {
+  {-231.34f, 703.27f, 113.74f}, {-1731.43f, -412.90f, 154.87f}, {1232.21f, -1251.09f, 73.68f},
+  {1418.27f, 316.29f, 88.49f},  {2328.74f, -1096.29f, 44.74f},  {2983.45f, 430.15f, 51.18f},
+  {2904.37f, 1248.81f, 44.87f}, {-1343.56f, 2425.95f, 307.40f}, {-69.79f, 109.28f, 89.52f},
+  {843.99f, -1029.49f, 51.99f}, {1763.23f, -1772.34f, 50.68f},  {2105.41f, -682.16f, 42.27f},
+  {2401.96f, 1237.94f, 102.54f},{448.93f, 2239.87f, 248.44f},   {-798.98f, -1247.72f, 43.43f},
+  {-1641.80f, -1399.68f, 82.80f},{-2300.93f, -2450.02f, 61.97f}, {-3665.95f, -2612.44f, -14.08f},
+  {-5517.38f, -2936.82f, -2.22f},{-1962.67f, -1614.49f, 116.03f},{3136.87f, -767.74f, 44.82f},
+  {1997.57f, -4499.81f, 41.77f},{361.91f, 1461.30f, 179.20f},   {-1504.35f, 1246.99f, 313.68f},
+};
+PAIR_OK(TRAVEL_LBL, TRAVEL_XYZ);
 
-  int combo = ((b & (B_R1 | B_CIRCLE)) == (B_R1 | B_CIRCLE));
-  if (combo && !s_combo) {
-    s_open = !s_open; s_combo = 1;
-    if (s_open) say_sel(); else notify("MENU OFF");
-    return;
-  }
-  s_combo = combo;
-  if (!s_open) return;
+static const char *const TAROT_LIST[] = {
+  "DOCUMENT_CARD_ACE_CUPS","DOCUMENT_CARD_ACE_PENTACLES","DOCUMENT_CARD_ACE_SWORDS","DOCUMENT_CARD_ACE_WANDS",
+  "DOCUMENT_CARD_EIGHT_CUPS","DOCUMENT_CARD_EIGHT_PENTACLES","DOCUMENT_CARD_EIGHT_SWORDS","DOCUMENT_CARD_EIGHT_WANDS",
+  "DOCUMENT_CARD_FIVE_CUPS","DOCUMENT_CARD_FIVE_PENTACLES","DOCUMENT_CARD_FIVE_SWORDS","DOCUMENT_CARD_FIVE_WANDS",
+  "DOCUMENT_CARD_FOUR_CUPS","DOCUMENT_CARD_FOUR_PENTACLES","DOCUMENT_CARD_FOUR_SWORDS","DOCUMENT_CARD_FOUR_WANDS",
+  "DOCUMENT_CARD_KING_CUPS","DOCUMENT_CARD_KING_PENTACLES","DOCUMENT_CARD_KING_SWORDS","DOCUMENT_CARD_KING_WANDS",
+  "DOCUMENT_CARD_KNIGHT_CUPS","DOCUMENT_CARD_KNIGHT_PENTACLES","DOCUMENT_CARD_KNIGHT_SWORDS","DOCUMENT_CARD_KNIGHT_WANDS",
+  "DOCUMENT_CARD_NINE_CUPS","DOCUMENT_CARD_NINE_PENTACLES","DOCUMENT_CARD_NINE_SWORDS","DOCUMENT_CARD_NINE_WANDS",
+  "DOCUMENT_CARD_PAGE_CUPS","DOCUMENT_CARD_PAGE_PENTACLES","DOCUMENT_CARD_PAGE_SWORDS","DOCUMENT_CARD_PAGE_WANDS",
+  "DOCUMENT_CARD_QUEEN_CUPS","DOCUMENT_CARD_QUEEN_PENTACLES","DOCUMENT_CARD_QUEEN_SWORDS","DOCUMENT_CARD_QUEEN_WANDS",
+  "DOCUMENT_CARD_SEVEN_CUPS","DOCUMENT_CARD_SEVEN_PENTACLES","DOCUMENT_CARD_SEVEN_SWORDS","DOCUMENT_CARD_SEVEN_WANDS",
+  "DOCUMENT_CARD_SIX_CUPS","DOCUMENT_CARD_SIX_PENTACLES","DOCUMENT_CARD_SIX_SWORDS","DOCUMENT_CARD_SIX_WANDS",
+  "DOCUMENT_CARD_TEN_CUPS","DOCUMENT_CARD_TEN_PENTACLES","DOCUMENT_CARD_TEN_SWORDS","DOCUMENT_CARD_TEN_WANDS",
+  "DOCUMENT_CARD_THREE_CUPS","DOCUMENT_CARD_THREE_PENTACLES","DOCUMENT_CARD_THREE_SWORDS","DOCUMENT_CARD_THREE_WANDS",
+  "DOCUMENT_CARD_TWO_CUPS","DOCUMENT_CARD_TWO_PENTACLES","DOCUMENT_CARD_TWO_SWORDS","DOCUMENT_CARD_TWO_WANDS",
+};
 
-  int step = (b & B_L1) ? 10 : 1;
-  if (jp & B_DOWN)       { s_sel = (s_sel + step) % g_cmd_n; say_sel(); }
-  else if (jp & B_UP)    { s_sel = (s_sel + g_cmd_n - (step % g_cmd_n)) % g_cmd_n; say_sel(); }
-  else if (jp & B_RIGHT) { s_sel = (s_sel + step) % g_cmd_n; say_sel(); }
-  else if (jp & B_LEFT)  { s_sel = (s_sel + g_cmd_n - (step % g_cmd_n)) % g_cmd_n; say_sel(); }
-  else if (jp & B_CROSS) {
-    patches_activate(s_sel);
-    if (g_cmd[s_sel].kind == 0 && g_cmd[s_sel].flag)
-      notify("%s : %s", g_cmd[s_sel].name, *g_cmd[s_sel].flag ? "ON" : "OFF");
-    else
-      notify("OK %s", g_cmd[s_sel].name);
-  } else if (jp & B_CIRCLE) { s_open = 0; notify("MENU OFF"); }
-}
-
-static void cmd_poll(void) {
-  FILE *f = fopen(F_CMD, "r"); if (!f) return;
-  char line[128]; int acted = 0;
-  while (fgets(line, sizeof line, f)) if (patches_cmd(line)) acted = 1;
-  fclose(f);
-  if (acted) { remove(F_CMD); notify("%s", patches_msg()); }
-}
-
-static void dump_cmds(int found, int total, int pok) {
-  mkdir(DIR_CFG, 0777);
-  FILE *f = fopen(F_LIST, "w");
-  if (!f) return;
-  fprintf(f, "# rdr2menu v5 - %d cmds\n", g_cmd_n);
-  fprintf(f, "# natives=%d/%d pad=%s open=R1+Circle\n", found, total, pok ? "OK" : "NO");
-  for (int i = 0; i < g_cmd_n; i++)
-    fprintf(f, "%02d | %s | %s\n", i + 1, g_cmd[i].name, g_cmd[i].kind ? "EXEC" : "TOGGLE");
-  fclose(f);
-}
-
-static Detour g_detour;
-static int g_hooked = 0, g_inited = 0;
-typedef void (*np_t)(void *);
-
-static void hk_get_player_ped(void *ctx) {
-  Detour_Stub(&g_detour, np_t, ctx);
-  static unsigned last = 0, alt = 0, t = 0;
-  unsigned f = patches_frame();
-  if (f) { if (f == last) return; last = f; }
-  else { if ((++alt & 3) != 0) return; }
-  t++;
-  if (!g_pad_ok && (t % 600) == 0) pad_init();
-  menu_frame(read_buttons());
-  patches_tick();
-  if ((t % 30) == 0) cmd_poll();
-}
-
-static int init_all(void) {
-  if (g_inited) return 0;
-  struct proc_info pi;
-  if (sys_sdk_proc_info(&pi) != 0) { notify("rdr2menu: proc_info failed"); return -1; }
-  int is_eu = !strcmp(pi.titleid, "CUSA08519");
-  int is_us = !strcmp(pi.titleid, "CUSA03041");
-  if (!is_eu && !is_us) { notify("rdr2menu: titleid %s not supported", pi.titleid); return -1; }
-  if (!strstr(pi.version, "1.32")) { notify("rdr2menu: version %s (need 1.32)", pi.version); return -1; }
-  if (!pi.base_address) { notify("rdr2menu: base=0"); return -1; }
-
-  g_inited = 1;
-  build_cmd_table();
-  mkdir(DIR_CFG, 0777);
-  patches_init(pi.base_address, is_eu);
-  int pok = pad_init();
-  dump_cmds(patches_found(), patches_total(), pok);
-  notify("rdr2menu v5 - %d cmds - natives %d/%d", g_cmd_n, patches_found(), patches_total());
-  notify("pad %s - hooking...", pok ? "OK" : "NO");
-
-  uint64_t gpp = patches_get_player_ped();
-  if (gpp) {
-    Detour_Construct(&g_detour, DetourMode_x64);
-    Detour_DetourFunction(&g_detour, gpp, (void *)hk_get_player_ped);
-    g_hooked = 1;
-    notify("hook OK - R1+O = MENU");
-  } else {
-    notify("hook FAILED - see cmds.txt");
-  }
-  return 0;
-}
-
-int32_t attr_public plugin_load(int32_t argc, const char *argv[]) { (void)argc; (void)argv; return init_all(); }
-
-int32_t attr_public plugin_unload(int32_t argc, const char *argv[]) {
-  (void)argc; (void)argv;
-  if (g_hooked) { Detour_RestoreFunction(&g_detour); Detour_Destroy(&g_detour); g_hooked = 0; }
-  patches_all_off();
-  return 0;
-}
-
-int32_t attr_module_hidden module_start(size_t args, const void *argp) {
-  (void)args; (void)argp;
-  init_all();
-  return 0;
-}
-int32_t attr_module_hidden module_stop(size_t args, const void *argp) {
-  (void)args; (void)argp;
-  if (g_hooked) { Detour_RestoreFunction(&g_detour); Detour_Destroy(&g_detour); g_hooked = 0; }
-  return 0;
-}
+static const char *const COIN_LIST[] = {
+  "PROVISION_COIN_1700_NY_TKN","PROVISION_COIN_1787_CENT_TKN","PROVISION_COIN_1789_PNY","PROVISION_COIN_1792_LIB_QTR",
+  "PROVISION_COIN_1792_NICKEL","PROVISION_COIN_1792_QTR","PROVISION_COIN_1794_SLV_DLR","PROVISION_COIN_1795_HLF_EAG",
+  "PROVISION_COIN_1796_HLF_PNY","PROVISION_COIN_1797_GLD_EAG","PROVISION_COIN_1798_SLV_DLR","PROVISION_COIN_1800_FIVE_DLR",
+  "PROVISION_COIN_1800_GLD_DLR","PROVISION_COIN_1800_GLD_QTR","PROVISION_COIN_1800_HLF_DIME",
+};
+static const char *const ARROW_LIST[] = {
+  "PROVISION_ARROWHEAD_AGATE","PROVISION_ARROWHEAD_BONE","PROVISION_ARROWHEAD_CHIPPED","PROVISION_ARROWHEAD_CRUDE",
+  "PROVISION_ARROWHEAD_FELDSPAR","PROVISION_ARROWHEAD_FLINT","PROVISION_ARROWHEAD_OBSIDIAN","PROVISION_ARROWHEAD_QUARTZ",
+  "PROVISION_ARROWHEAD_RAW","PROVISION_ARROWHEAD_ROUGH","PROVISION_ARROWHEAD_SLATE","PROVISION_ARROWHEAD_SPLINTERED",
+};
+static const char *const HEIR_LIST[] = {
+  "PROVISION_HRLM_BRUSH_BOAR","PROVISION_HRLM_BRUSH_EBONY","PROVISION_HRLM_BRUSH_GOATHAIR","PROVISION_HRLM_BRUSH_HORSEHAIR",
+  "PROVISION_HRLM_BRUSH_ROSEWOOD","PROVISION_HRLM_BRUSH_ROSEWOOD_NG","PROVISION_HRLM_COMB_BOXWOOD","PROVISION_HRLM_COMB_CHERRYWOOD",
+  "PROVISION_HRLM_COMB_IVORY","PROVISION_HRLM_COMB_TORTOISESHELL","PROVISION_HRLM_HAIRPIN_EBONY","PROVISION_HRLM_HAIRPIN_IVORY",
+  "PROVISION_HRLM_HAIRPIN_JADE","PROVISION_HRLM_HAIRPIN_METAL","PROVISION_HRLM_HAIRPIN_WOODEN",
+};
+static const char *const JEWEL_LIST[] = {
+  "PROVISION_JEWELRY_AMETHYST_NECKLACE","PROVISION_JEWELRY_BLCK_PEARL_NECKLACE","PROVISION_JEWELRY_CARVED_BRACELET","PROVISION_JEWELRY_CORAL_DNGL_EARRING",
+  "PROVISION_JEWELRY_CORAL_RING","PROVISION_JEWELRY_DMND_BNGLE_BRACELET","PROVISION_JEWELRY_DMND_PENDT_EARRING","PROVISION_JEWELRY_DROP_EARRING",
+  "PROVISION_JEWELRY_ELK_TOOTH_EARRING","PROVISION_JEWELRY_EMERALD_EARRING","PROVISION_JEWELRY_EMERALD_RING","PROVISION_JEWELRY_FRENCH_DMND_RING",
+  "PROVISION_JEWELRY_GLD_BNGLE_BRACELET","PROVISION_JEWELRY_GLD_CROSS_NECKLACE","PROVISION_JEWELRY_GLD_PEARL_NECKLACE","PROVISION_JEWELRY_GLD_PENDT_NECKLACE",
+  "PROVISION_JEWELRY_GRNET_BRACELET","PROVISION_JEWELRY_GRNET_POST_EARRING","PROVISION_JEWELRY_MOON_RING","PROVISION_JEWELRY_MTHR_PEARL_NECKLACE",
+  "PROVISION_JEWELRY_ONYX_RING","PROVISION_JEWELRY_PEARL_BRACELET","PROVISION_JEWELRY_PEARL_EARRING","PROVISION_JEWELRY_PEARL_RING",
+  "PROVISION_JEWELRY_PERS_TURQ_RING","PROVISION_JEWELRY_PORCELAIN_NECKLACE","PROVISION_JEWELRY_QN_DMND_EARRING","PROVISION_JEWELRY_RUDY_DNGL_EARRING",
+  "PROVISION_JEWELRY_SLVR_PEARL_NECKLACE","PROVISION_JEWELRY_SPHR_BNGLE_BRACELET","PROVISION_JEWELRY_SPHR_BRACELET","PROVISION_JEWELRY_TOPAZ_NECKLACE",
+  "PROVISION_JEWELRY_TOPAZ_RING","PROVISION_JEWEL
