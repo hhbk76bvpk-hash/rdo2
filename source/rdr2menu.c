@@ -1,9 +1,6 @@
 /* ============================================================================
-   rdr2menu.c  —  RDR2 PS4 mod menu "rdr2menu"  (CUSA08519 / CUSA03041, 1.32)
-
-   ONE file: plugin entry + hash-native resolver + every page + per-frame apply.
-   Install: put in src/, DELETE src/main.c, Makefile TARGET := rdr2menu.prx
-   Build  : make docker   ->  dist/rdr2menu.prx
+   rdr2menu.c — RDR2 PS4 mod menu "rdr2menu", CUSA08519 / CUSA03041, v1.32
+   ONE file: entry + resolver + tables + pages + apply.
    ============================================================================ */
 #include <GoldHEN/Common.h>
 #include <stdint.h>
@@ -15,18 +12,14 @@
 #include "features.h"
 #include "config.h"
 
-/* ==========================================================================
-   0. plugin entry  (was src/main.c)
-   ========================================================================== */
+/* ---------- 0. plugin entry ---------- */
 #ifndef attr_public
 #define attr_public __attribute__((visibility("default")))
 #endif
-
 attr_public const char *g_pluginName    = "rdr2menu";
 attr_public const char *g_pluginDesc    = "rdr2 mod menu";
 attr_public const char *g_pluginAuth    = "ricardoofnl";
 attr_public uint32_t    g_pluginVersion = 0x00000100;
-
 uint64_t g_base = 0;
 
 static void rdr2_apply(uint64_t base);
@@ -37,7 +30,6 @@ static void rdr2_scan(void);
 static Detour   g_detour;
 static int      g_hooked = 0;
 static unsigned g_lastFrame = 0;
-
 typedef void (*get_player_ped_t)(NativeCtx *);
 
 static void hk_tick(NativeCtx *ctx) {
@@ -45,7 +37,6 @@ static void hk_tick(NativeCtx *ctx) {
     unsigned f = (unsigned)nat_call(g_base, OFF_GET_FRAME_COUNT, 0, 0);
     if (f == g_lastFrame) return;
     g_lastFrame = f;
-
     ui_toggle_open_with_r1_o();
     if (ui_is_open()) ui_tick();
     features_apply_all(g_base);
@@ -61,13 +52,11 @@ int32_t module_start(size_t argc, const void *args) {
     if (strcmp(pi.version, GAME_VERSION) != 0 &&
         strcmp(pi.version, "0" GAME_VERSION) != 0) return 0;
     if (pi.base_address == 0) return 0;
-
     g_base = pi.base_address;
     ui_set_root(rdr2_root);
     config_load();
     ini_load();
-    rdr2_scan();          /* one pass, wanted hashes only */
-
+    rdr2_scan();
     Detour_Construct(&g_detour, DetourMode_x64);
     Detour_DetourFunction(&g_detour, g_base + OFF_GET_PLAYER_PED, (void *)hk_tick);
     g_hooked = 1;
@@ -84,9 +73,7 @@ int32_t module_stop(size_t argc, const void *args) {
     return 0;
 }
 
-/* ==========================================================================
-   1. hash-native resolver (wanted-list, one eboot pass, cached)
-   ========================================================================== */
+/* ---------- 1. hash natives ---------- */
 #define H_REQUEST_MODEL                 0xFA28FE3A6246FC30ULL
 #define H_HAS_MODEL_LOADED              0x1283B8B89DD5D1B6ULL
 #define H_SET_MODEL_AS_NO_LONGER_NEEDED 0x4AD96EF928BD4F9AULL
@@ -124,8 +111,7 @@ static const uint64_t WANT[] = {
 #define NWANT ((int)(sizeof WANT / sizeof WANT[0]))
 
 static struct { uint64_t h; void *p; } s_nat[NWANT + 2];
-static int      s_natn;
-static int      s_scanned;
+static int      s_natn, s_scanned;
 static uint8_t *s_img;
 static uintptr_t s_end;
 
@@ -134,12 +120,10 @@ static int in_img(uintptr_t p) {
 }
 
 static void rdr2_scan(void) {
-    s_scanned = 1; s_natn = 0;
-    s_img = (uint8_t *)(uintptr_t)g_base; s_end = 0;
+    s_scanned = 1; s_natn = 0; s_end = 0;
+    s_img = (uint8_t *)(uintptr_t)g_base;
     if (!s_img) return;
-    /* only ever scan a real ELF image; anything else -> no hash natives, no wild reads */
     if (!(s_img[0] == 0x7f && s_img[1] == 'E' && s_img[2] == 'L' && s_img[3] == 'F')) return;
-
     uint64_t phoff = 0, end = 0; uint16_t phent = 0, phnum = 0;
     memcpy(&phoff, s_img + 0x20, 8);
     memcpy(&phent, s_img + 0x36, 2);
@@ -154,7 +138,6 @@ static void rdr2_scan(void) {
     if (end < 0x1000) return;
     size_t len = (size_t)end;
     s_end = (uintptr_t)s_img + len;
-
     for (size_t i = 0; i + 21 < len && s_natn < NWANT; i++) {
         if (s_img[i] != 0x48 || s_img[i + 1] != 0xB9) continue;
         if (s_img[i + 10] != 0x48 || s_img[i + 11] != 0x8D || s_img[i + 12] != 0x15) continue;
@@ -169,7 +152,7 @@ static void rdr2_scan(void) {
         uint8_t *t = s_img + i + 17 + d;
         if (!in_img((uintptr_t)t)) continue;
         uint64_t q; memcpy(&q, t, 8);
-        if (in_img((uintptr_t)q)) t = (uint8_t *)(uintptr_t)q;   /* slot -> handler */
+        if (in_img((uintptr_t)q)) t = (uint8_t *)(uintptr_t)q;
         s_nat[s_natn].h = h; s_nat[s_natn].p = t; s_natn++;
     }
 }
@@ -197,9 +180,7 @@ static uint64_t nh(uint64_t h, const uint64_t *a, uint32_t n) {
 #define NH3(h,a,b,c)             nh((h), (uint64_t[]){(a),(b),(c)}, 3)
 #define NH9(h,a,b,c,d,e,f,g,i,j) nh((h), (uint64_t[]){(a),(b),(c),(d),(e),(f),(g),(i),(j)}, 9)
 
-/* ==========================================================================
-   2. state + /data/GoldHEN/rdr2menu.ini
-   ========================================================================== */
+/* ---------- 2. state + ini ---------- */
 typedef struct {
     int no_ragdoll, anti_lasso, cores, overcores, hide_hud, drunk,
         noclip, noclip_speed,
@@ -246,9 +227,7 @@ static void ini_load(void) {
 }
 static void ini_del(void) { remove(INI_PATH); ui_notify("rdr2menu config deleted"); }
 
-/* ==========================================================================
-   3. helpers
-   ========================================================================== */
+/* ---------- 3. helpers ---------- */
 static inline uint64_t fx(float f) { union { float f; uint32_t u; } x; x.f = f; return (uint64_t)x.u; }
 static inline float    uf(uint64_t r) { union { float f; uint32_t u; } x; x.u = (uint32_t)r; return x.f; }
 typedef struct { float x; uint32_t a; float y; uint32_t b; float z; uint32_t c; } SV3;
@@ -280,8 +259,6 @@ static void t_setpos(uint32_t e, float x, float y, float z) {
 }
 static float t_heading(int e) { return e ? uf(NH1(H_GET_ENTITY_HEADING, (uint32_t)e)) : 0.0f; }
 
-/* vector call: works whether the native fills ctx->ret (return-by-value) or
-   writes through a trailing pointer arg - the same 24-byte buffer is given to both */
 static void t_call_vec(uint64_t off, SV3 *out, uint64_t a0, uint64_t a1) {
     uint64_t buf[16]; memset(buf, 0, sizeof buf);
     buf[0] = a0; buf[1] = a1;
@@ -295,7 +272,6 @@ static SV3 t_pos(int e) {
     if (e) t_call_vec(OFF_GET_ENTITY_COORDS, &o, (uint32_t)e, 1u);
     return o;
 }
-/* offset from entity; falls back to local math if the hash native didn't resolve */
 static SV3 t_offs(int e, float ox, float oy, float oz) {
     SV3 o; memset(&o, 0, sizeof o);
     if (!e) return o;
@@ -322,7 +298,6 @@ static void t_explode(uint32_t ent, float x, float y, float z, int type, float r
              (uint64_t[]){ent, fx(x), fx(y), fx(z), (uint32_t)type, fx(rad), 1, 0, fx(1.0f)}, 9);
 }
 
-/* non-blocking model load: request, re-check, count presses, never spin */
 static int t_model_h(uint32_t h) {
     static uint32_t last_h = 0; static int tries = 0;
     if (!nat_ok(H_REQUEST_MODEL) || !nat_ok(H_HAS_MODEL_LOADED)) {
@@ -412,9 +387,7 @@ static int t_waypoint(float *o) {
     return 1;
 }
 
-/* ==========================================================================
-   4. data tables  (label + model always same length -> compile check)
-   ========================================================================== */
+/* ---------- 4. tables ---------- */
 #define NTAB(a) ((int)(sizeof(a) / sizeof((a)[0])))
 #define PAIR_OK(lbl, mdl) typedef char chk_##mdl[((sizeof(lbl)/sizeof((lbl)[0])) == (sizeof(mdl)/sizeof((mdl)[0]))) ? 1 : -1]
 
@@ -724,7 +697,6 @@ static const char *const HORSE_LIST[] = {
   "A_C_Horse_Turkoman_Gold","A_C_Horse_Turkoman_Silver","A_C_Horse_Winter02_01",
 };
 
-/* verified wagon models from ALL_rdr2_strings.txt (40) */
 static const char *const WAGON_LBL[] = {
   "Stagecoach 001x","Stagecoach 002x","Stagecoach 003x","Stagecoach 004x","Stagecoach 004_2x","Stagecoach 005x",
   "Stagecoach 006x","Coach 2","Coach 3","Coach 4","Coach 5","Coach 6",
@@ -732,7 +704,7 @@ static const char *const WAGON_LBL[] = {
   "Police Wagon 01x","Police Gatling Wagon","Prison Wagon 01x","Gatling Chuckwagon","Circus Wagon 01x","Circus Wagon 02x",
   "Dairy Wagon 01x","Doc Wagon 01x","Traveller Wagon 01x","Work Wagon 01x","Wagon 05x 2","Oil Wagon 01x",
   "Oil Wagon 02x","Supply Wagon","Supply Wagon 2","Coal Wagon","Coal Hopper 01x","Mine Cart 01x",
-  "Army Supply Wagon","Wagon 03 (cut)","Wagon 04 (cut)","Wagon 06 (cut)",
+  "Army Supply Wagon","Coach 3 (cut)","Chuckwagon 000x","Chuckwagon 002x",
 };
 static const char *const WAGON_MDL[] = {
   "stagecoach001x","stagecoach002x","stagecoach003x","stagecoach004x","stagecoach004_2x","stagecoach005x",
@@ -843,7 +815,6 @@ static const char *const TAROT_LIST[] = {
   "DOCUMENT_CARD_THREE_CUPS","DOCUMENT_CARD_THREE_PENTACLES","DOCUMENT_CARD_THREE_SWORDS","DOCUMENT_CARD_THREE_WANDS",
   "DOCUMENT_CARD_TWO_CUPS","DOCUMENT_CARD_TWO_PENTACLES","DOCUMENT_CARD_TWO_SWORDS","DOCUMENT_CARD_TWO_WANDS",
 };
-
 static const char *const COIN_LIST[] = {
   "PROVISION_COIN_1700_NY_TKN","PROVISION_COIN_1787_CENT_TKN","PROVISION_COIN_1789_PNY","PROVISION_COIN_1792_LIB_QTR",
   "PROVISION_COIN_1792_NICKEL","PROVISION_COIN_1792_QTR","PROVISION_COIN_1794_SLV_DLR","PROVISION_COIN_1795_HLF_EAG",
@@ -870,4 +841,517 @@ static const char *const JEWEL_LIST[] = {
   "PROVISION_JEWELRY_ONYX_RING","PROVISION_JEWELRY_PEARL_BRACELET","PROVISION_JEWELRY_PEARL_EARRING","PROVISION_JEWELRY_PEARL_RING",
   "PROVISION_JEWELRY_PERS_TURQ_RING","PROVISION_JEWELRY_PORCELAIN_NECKLACE","PROVISION_JEWELRY_QN_DMND_EARRING","PROVISION_JEWELRY_RUDY_DNGL_EARRING",
   "PROVISION_JEWELRY_SLVR_PEARL_NECKLACE","PROVISION_JEWELRY_SPHR_BNGLE_BRACELET","PROVISION_JEWELRY_SPHR_BRACELET","PROVISION_JEWELRY_TOPAZ_NECKLACE",
-  "PROVISION_JEWELRY_TOPAZ_RING","PROVISION_JEWEL
+  "PROVISION_JEWELRY_TOPAZ_RING","PROVISION_JEWELRY_TURQUOISE_BRACELET","PROVISION_JEWELRY_TURQUOISE_RING","PROVISION_JEWELRY_TURQ_STUD_EARRING",
+  "PROVISION_JEWELRY_WHTGLD_DMND_RING","PROVISION_JEWELRY_WHT_DMND_EARRING","PROVISION_JEWELRY_YLWGLD_DMND_RING",
+};
+static const char *const BOTTLE_LIST[] = {
+  "CONSUMABLE_CARIB_RUM","CONSUMABLE_COGNAC","CONSUMABLE_CYPRUS_BRANDY","CONSUMABLE_IRISH_WHISKEY",
+  "CONSUMABLE_LONDRY_GIN","CONSUMABLE_OLDTOM_GIN","CONSUMABLE_PLYMOUTH_GIN","CONSUMABLE_SCOTCH_WHISKEY",
+  "CONSUMABLE_TENN_WHISKEY",
+};
+
+/* ---------- 5. pages ---------- */
+static int s_preset_idx, s_ped_idx, s_animal_idx, s_horse_idx, s_wagon_idx,
+           s_boat_idx, s_train_idx, s_travel_idx, s_leg_a, s_leg_b, s_leg_c;
+
+static SV3 s_loc; static int s_has_loc = 0;
+static void loc_save(void) {
+    int p = t_ped(); if (!p) return;
+    s_loc = t_pos(p); s_has_loc = 1;
+    ui_notify("location saved (slot 1)");
+}
+static void loc_load(void) {
+    int p = t_ped(); if (!p) return;
+    if (!s_has_loc) { ui_notify("no saved location"); return; }
+    t_setpos((uint32_t)p, s_loc.x, s_loc.y, s_loc.z);
+    ui_notify("teleported to saved");
+}
+
+static void p_max_stats(void) {
+    int ped = t_ped(); if (!ped) return;
+    for (int i = 0; i < 3; i++) {
+        nat_call(g_base, OFF_SET_ATTRIBUTE_BASE_RANK, (uint64_t[]){(uint32_t)ped, (uint32_t)i, 10u}, 3);
+        nat_call(g_base, OFF__SET_ATTRIBUTE_CORE_VALUE, (uint64_t[]){(uint32_t)ped, (uint32_t)i, 100u}, 3);
+    }
+    ui_notify("stats maxed");
+}
+static void p_heal(void) {
+    int ped = t_ped(); if (!ped) return;
+    int mx = (int)nat_call(g_base, OFF_GET_ENTITY_MAX_HEALTH, (uint64_t[]){(uint32_t)ped}, 1);
+    if (mx <= 0) mx = 200;
+    for (int i = 0; i < 3; i++)
+        nat_call(g_base, OFF__SET_ATTRIBUTE_CORE_VALUE, (uint64_t[]){(uint32_t)ped, (uint32_t)i, 100u}, 3);
+    nat_call(g_base, OFF_SET_ENTITY_HEALTH, (uint64_t[]){(uint32_t)ped, (uint32_t)mx, 0u}, 3);
+    ui_notify("healed");
+}
+static void p_explode(void) {
+    int ped = t_ped(); if (!ped) return;
+    SV3 p = t_pos(ped);
+    t_explode((uint32_t)ped, p.x, p.y, p.z, 25, 1.0f);
+}
+static void p_tp_fwd(void) {
+    int ped = t_ped(); if (!ped) return;
+    SV3 p = t_offs(ped, 0.0f, 2.0f, 0.0f);
+    t_setpos((uint32_t)ped, p.x, p.y, p.z);
+    ui_notify("teleported 2m forward");
+}
+static void p_coords(void) {
+    int ped = t_ped(); if (!ped) return;
+    SV3 p = t_pos(ped);
+    char m[96]; snprintf(m, sizeof m, "X %.1f  Y %.1f  Z %.1f", p.x, p.y, p.z);
+    ui_notify(m);
+}
+static void p_bodyguard(void) { t_spawn("CS_charlessmith", 0, 2.0f, 0, 1); }
+
+static void page_player(void) {
+    ui_title("Player Extra");
+    ui_toggle("No Ragdoll", &T.no_ragdoll);
+    ui_toggle("Anti Lasso / Hogtie", &T.anti_lasso);
+    ui_toggle("Keep Cores Filled", &T.cores);
+    ui_toggle("Overpower Cores (gold)", &T.overcores);
+    ui_toggle("Hide HUD", &T.hide_hud);
+    ui_toggle("Drunk Mode", &T.drunk);
+    ui_toggle("No Clip (hold SPRINT)", &T.noclip);
+    ui_scroll_int("No Clip Speed", &T.noclip_speed, 1, 10, 1);
+    ui_action("Max Stats", p_max_stats);
+    ui_action("Heal Player", p_heal);
+    ui_action("Explode Player", p_explode);
+    ui_action("Teleport 2m Forward", p_tp_fwd);
+    ui_action("Show My Coords", p_coords);
+    ui_action("Save Location (Slot 1)", loc_save);
+    ui_action("Teleport To Saved", loc_load);
+    ui_action("Spawn Bodyguard", p_bodyguard);
+    ui_action("Delete Last Spawned", t_del_last);
+}
+
+static void w_give_extra(void) {
+    int ped = t_ped(); if (!ped) return;
+    static const char *const W[] = {
+      "WEAPON_BOW_IMPROVED","WEAPON_LASSO_REINFORCED","WEAPON_KIT_BINOCULARS",
+      "WEAPON_FISHINGROD","WEAPON_MELEE_LANTERN","WEAPON_THROWN_BOLAS",
+      "WEAPON_THROWN_TOMAHAWK","WEAPON_THROWN_THROWING_KNIVES","WEAPON_REPEATER_EVANS",
+      "WEAPON_RIFLE_ELEPHANT","WEAPON_SNIPERRIFLE_CARCANO","WEAPON_PISTOL_MAUSER"
+    };
+    for (unsigned i = 0; i < sizeof W / sizeof W[0]; i++) {
+        uint32_t w = j32(W[i]);
+        nat_call(g_base, OFF_GIVE_WEAPON_TO_PED,
+          (uint64_t[]){(uint32_t)ped, w, 500u, 1u, 0u, 0, 0, fx(0.5f), fx(1.0f),
+                       0x2CD419DCu, 1u, fx(0.0f), 0}, 13);
+        nat_call(g_base, OFF_SET_PED_AMMO, (uint64_t[]){(uint32_t)ped, w, 500u}, 3);
+    }
+    ui_notify("extra weapons given");
+}
+static void w_strike(void) {
+    int ped = t_ped(); if (!ped) return;
+    SV3 c; memset(&c, 0, sizeof c);
+    if (!(int)nat_call(g_base, OFF_GET_PED_LAST_WEAPON_IMPACT_COORD,
+                       (uint64_t[]){(uint32_t)ped, (uint64_t)(uintptr_t)&c}, 2)) {
+        ui_notify("shoot the ground first"); return;
+    }
+    t_explode((uint32_t)ped, c.x, c.y, c.z, 25, 3.0f);
+    ui_notify("lightning strike");
+}
+static void page_weapons(void) {
+    ui_title("Weapons Extra");
+    ui_toggle("Infinite Clip", &T.inv_clip);
+    ui_toggle("Fire Bullets", &T.fire_bullets);
+    ui_toggle("Lightning Bullets", &T.lightning_bullets);
+    ui_action("Lightning Strike (last impact)", w_strike);
+    ui_action("Give Extra Weapons", w_give_extra);
+}
+
+static int s_orig = 0;
+static void m_set(uint32_t h) {
+    int pl = t_player(), ped = t_ped();
+    if (!ped || !pl) return;
+    if (!nat_ok(H_SET_PLAYER_MODEL)) { ui_notify("native missing: SET_PLAYER_MODEL"); return; }
+    if (!s_orig && nat_ok(H_GET_ENTITY_MODEL))
+        s_orig = (int)NH1(H_GET_ENTITY_MODEL, (uint32_t)ped);
+    if (!s_orig) s_orig = (int)j32("player_zero");
+    if (!t_model_h(h)) return;
+    nh(H_SET_PLAYER_MODEL, (uint64_t[]){(uint32_t)pl, h, 0}, 3);
+    ui_notify("model changed");
+}
+static void m_preset(void) { m_set(j32(PRESET_MDL[s_preset_idx])); }
+static void m_ped(void)    { m_set(j32(PED_LIST[s_ped_idx])); }
+static void m_animal(void) { m_set(j32(ANIMAL_LIST[s_animal_idx])); }
+static void m_reset(void)  { m_set((uint32_t)(s_orig ? s_orig : (int)j32("player_zero"))); }
+
+static void page_model(void) {
+    ui_title("Model Changer");
+    ui_scroll_opt("Preset", &s_preset_idx, PRESET_LBL, NTAB(PRESET_LBL));
+    ui_action("Change Model (Preset)", m_preset);
+    ui_scroll_opt("Ped", &s_ped_idx, PED_LIST, NTAB(PED_LIST));
+    ui_action("Change Model (Ped)", m_ped);
+    ui_scroll_opt("Animal", &s_animal_idx, ANIMAL_LIST, NTAB(ANIMAL_LIST));
+    ui_action("Change Model (Animal)", m_animal);
+    ui_action("Reset To Original Model", m_reset);
+}
+
+static void s_ped_do(void)    { t_spawn(PED_LIST[s_ped_idx], 0, 2.5f, T.spawn_dead, T.tame_spawn); }
+static void s_animal_do(void) { t_spawn(ANIMAL_LIST[s_animal_idx], 0, 3.5f, T.spawn_dead, T.tame_spawn); }
+static void page_peds(void) {
+    ui_title("Spawn Peds");
+    ui_scroll_opt("Ped", &s_ped_idx, PED_LIST, NTAB(PED_LIST));
+    ui_action("Spawn Ped", s_ped_do);
+    ui_scroll_opt("Animal", &s_animal_idx, ANIMAL_LIST, NTAB(ANIMAL_LIST));
+    ui_action("Spawn Animal", s_animal_do);
+    ui_toggle("Spawn Dead", &T.spawn_dead);
+    ui_toggle("Tame Spawn", &T.tame_spawn);
+    ui_action("Delete Last Spawned", t_del_last);
+}
+
+static void l_a(void) { t_spawn(LEGA_MDL[s_leg_a], 0, 3.5f, T.spawn_dead, 1); }
+static void l_b(void) { t_spawn(LEGB_MDL[s_leg_b], 0, 3.5f, T.spawn_dead, 1); }
+static void l_c(void) { t_spawn(LEGC_MDL[s_leg_c], 0, 3.5f, T.spawn_dead, 1); }
+static void page_leg_a(void) {
+    ui_title("Legendary: A-M");
+    ui_scroll_opt("Animal", &s_leg_a, LEGA_LBL, NTAB(LEGA_LBL));
+    ui_action("Spawn Selected", l_a);
+    ui_toggle("Spawn Dead", &T.spawn_dead);
+}
+static void page_leg_b(void) {
+    ui_title("Legendary: M-S");
+    ui_scroll_opt("Animal", &s_leg_b, LEGB_LBL, NTAB(LEGB_LBL));
+    ui_action("Spawn Selected", l_b);
+    ui_toggle("Spawn Dead", &T.spawn_dead);
+}
+static void page_leg_c(void) {
+    ui_title("Legendary: S-Z");
+    ui_scroll_opt("Animal", &s_leg_c, LEGC_LBL, NTAB(LEGC_LBL));
+    ui_action("Spawn Selected", l_c);
+    ui_toggle("Spawn Dead", &T.spawn_dead);
+}
+static void page_legend(void) {
+    ui_title("Legendary Animals");
+    ui_submenu("Legendary: A-M", page_leg_a);
+    ui_submenu("Legendary: M-S", page_leg_b);
+    ui_submenu("Legendary: S-Z", page_leg_c);
+    ui_toggle("Spawn Dead", &T.spawn_dead);
+    ui_toggle("Tame Spawn", &T.tame_spawn);
+}
+
+static void h_spawn(void) {
+    int e = t_spawn(HORSE_LIST[s_horse_idx], 0, 3.5f, 0, 1);
+    if (!e) return;
+    int pl = t_player(); if (!pl) return;
+    nat_call(g_base, OFF__SET_PED_AS_SADDLE_HORSE_FOR_PLAYER, (uint64_t[]){(uint32_t)pl, (uint32_t)e}, 2);
+    nat_call(g_base, OFF_SET_ATTRIBUTE_BASE_RANK, (uint64_t[]){(uint32_t)e, 7u, 4u}, 3);
+    nat_call(g_base, OFF__SET_MOUNT_BONDING_LEVEL, (uint64_t[]){(uint32_t)e, 4u}, 2);
+    ui_notify("horse spawned + bond 4");
+}
+static void h_bring(void) {
+    int ped = t_ped(); if (!ped) return;
+    int h = t_horse(); if (!h) { ui_notify("no horse found"); return; }
+    SV3 p = t_offs(ped, 2.0f, 3.5f, 0.0f);
+    t_setpos((uint32_t)h, p.x, p.y, p.z);
+    ui_notify("horse brought");
+}
+static void h_mount(void) {
+    int ped = t_ped(); if (!ped) return;
+    int h = t_horse(); if (!h) { ui_notify("no horse found"); return; }
+    nh(H_SET_PED_INTO_VEHICLE, (uint64_t[]){(uint32_t)ped, (uint32_t)h, 0xFFFFFFFFu}, 3);
+}
+static void h_max(void) {
+    int h = t_horse(); if (!h) { ui_notify("no horse found"); return; }
+    nat_call(g_base, OFF_SET_ATTRIBUTE_BASE_RANK, (uint64_t[]){(uint32_t)h, 7u, 4u}, 3);
+    nat_call(g_base, OFF__SET_MOUNT_BONDING_LEVEL, (uint64_t[]){(uint32_t)h, 4u}, 2);
+    nat_call(g_base, OFF_SET_ENTITY_INVINCIBLE, (uint64_t[]){(uint32_t)h, 1u}, 2);
+    ui_notify("horse stats maxed");
+}
+static void page_horse(void) {
+    ui_title("Horse Spawner");
+    ui_scroll_opt("Horse", &s_horse_idx, HORSE_LIST, NTAB(HORSE_LIST));
+    ui_action("Spawn Horse", h_spawn);
+    ui_action("Bring Last Horse", h_bring);
+    ui_action("Mount Last Horse", h_mount);
+    ui_action("Max Horse Stats + Bonding", h_max);
+    ui_toggle("Flaming Hooves", &T.flaming_hooves);
+    ui_toggle("Keep Horse Clean", &T.horse_clean);
+    ui_toggle("Keep Horse Cores Filled", &T.horse_cores);
+    ui_action("Delete Last Spawned", t_del_last);
+}
+
+static void v_wagon(void) { t_spawn(WAGON_MDL[s_wagon_idx], 1, 4.5f, 0, 0); }
+static void v_boat(void)  { t_spawn(BOAT_MDL[s_boat_idx], 1, 4.5f, 0, 0); }
+static void v_repair(void) {
+    if (!s_last || !s_last_veh || !t_exists(s_last)) { ui_notify("no vehicle"); return; }
+    SV3 p = t_pos(s_last); float h = t_heading(s_last);
+    t_setpos((uint32_t)s_last, p.x, p.y, p.z + 1.0f);
+    if (nat_ok(H_SET_ENTITY_HEADING)) nh(H_SET_ENTITY_HEADING, (uint64_t[]){(uint32_t)s_last, fx(h)}, 2);
+    ui_notify("vehicle uprighted");
+}
+static void page_wagons(void) {
+    ui_title("Wagons & Coaches");
+    ui_scroll_opt("Wagon", &s_wagon_idx, WAGON_LBL, NTAB(WAGON_LBL));
+    ui_action("Spawn Wagon", v_wagon);
+    ui_action("Delete Last Spawned", t_del_last);
+}
+static void page_boats(void) {
+    ui_title("Boats & Special");
+    ui_scroll_opt("Model", &s_boat_idx, BOAT_LBL, NTAB(BOAT_LBL));
+    ui_action("Spawn Boat / Special", v_boat);
+    ui_action("Delete Last Spawned", t_del_last);
+}
+static void t_train_spawn(void) { t_spawn(TRAIN_MDL[s_train_idx], 1, 14.0f, 0, 0); }
+static void t_train_ghost(void) {
+    static const char *const G[4] = {
+      "GhostTrainSteamer","GhostTrainCoalCar","GhostTrainPassenger","GhostTrainCaboose"};
+    for (int i = 0; i < 4; i++) t_spawn(G[i], 1, 12.0f + 14.0f * (float)i, 0, 0);
+    ui_notify("ghost train spawned");
+}
+static void t_train_speed(void) {
+    if (!s_last || !s_last_veh || !t_exists(s_last)) { ui_notify("spawn a train car first"); return; }
+    if (!nat_ok(H_SET_TRAIN_CRUISE_SPEED) || !nat_ok(H_SET_TRAIN_SPEED)) {
+        ui_notify("native missing: train speed"); return;
+    }
+    nh(H_SET_TRAIN_CRUISE_SPEED, (uint64_t[]){(uint32_t)s_last, fx(25.0f)}, 2);
+    nh(H_SET_TRAIN_SPEED,        (uint64_t[]){(uint32_t)s_last, fx(25.0f)}, 2);
+    ui_notify("train speed set");
+}
+static void t_train_del(void) {
+    if (nat_ok(H_DELETE_ALL_TRAINS)) NH1(H_DELETE_ALL_TRAINS, 1);
+    s_last = 0;
+    ui_notify("all trains deleted");
+}
+static void page_train(void) {
+    ui_title("Train Creator");
+    ui_scroll_opt("Car", &s_train_idx, TRAIN_LBL, NTAB(TRAIN_LBL));
+    ui_action("Spawn Car", t_train_spawn);
+    ui_action("Spawn Ghost Train", t_train_ghost);
+    ui_action("Set Train Speed", t_train_speed);
+    ui_action("Delete All Trains", t_train_del);
+}
+static void page_veh(void) {
+    ui_title("Vehicle Spawner");
+    ui_submenu("Wagons & Coaches", page_wagons);
+    ui_submenu("Boats & Special", page_boats);
+    ui_submenu("Train Creator", page_train);
+    ui_toggle("Warp Inside On Spawn", &T.mount_on_spawn);
+    ui_toggle("Invincible Vehicle", &T.inv_veh);
+    ui_action("Repair / Flip Upright", v_repair);
+    ui_action("Delete Last Spawned", t_del_last);
+}
+
+static void tr_tp(void) {
+    int ped = t_ped(); if (!ped) return;
+    t_setpos((uint32_t)ped, TRAVEL_XYZ[s_travel_idx][0], TRAVEL_XYZ[s_travel_idx][1], TRAVEL_XYZ[s_travel_idx][2]);
+    ui_notify(TRAVEL_LBL[s_travel_idx]);
+}
+static void tr_wp(void) {
+    int ped = t_ped(); if (!ped) return;
+    float w[3];
+    if (!t_waypoint(w)) { ui_notify("no waypoint set"); return; }
+    t_setpos((uint32_t)ped, w[0], w[1], w[2] + 1.0f);
+    ui_notify("teleported to waypoint");
+}
+static void page_travel(void) {
+    ui_title("Fast Travel");
+    ui_scroll_opt("Location", &s_travel_idx, TRAVEL_LBL, NTAB(TRAVEL_LBL));
+    ui_action("Teleport", tr_tp);
+    ui_action("Teleport To Waypoint", tr_wp);
+    ui_toggle("Auto Teleport To Waypoint", &T.auto_wp);
+    ui_action("Save Location (Slot 1)", loc_save);
+    ui_action("Teleport To Saved", loc_load);
+}
+
+static void give_item(const char *name) {
+    int ped = t_ped(); if (!ped) return;
+    nat_call(g_base, OFF__REFRESH_META_PED_SHOP_ITEMS, (uint64_t[]){(uint32_t)ped, 1u}, 2);
+    nat_call(g_base, OFF__APPLY_SHOP_ITEM_TO_PED, (uint64_t[]){(uint32_t)ped, j32(name), 1u, 0u, 0u}, 5);
+}
+static void give_set(const char *const *a, int n) { for (int i = 0; i < n; i++) give_item(a[i]); }
+static void give_tarot_suit(int suit) {
+    static const char *const S[4] = {"CUPS", "PENTACLES", "SWORDS", "WANDS"};
+    size_t sl = strlen(S[suit]);
+    for (int i = 0; i < NTAB(TAROT_LIST); i++) {
+        size_t n = strlen(TAROT_LIST[i]);
+        if (n > sl && !strcmp(TAROT_LIST[i] + n - sl, S[suit])) give_item(TAROT_LIST[i]);
+    }
+}
+static void c_cups(void) { give_tarot_suit(0); ui_notify("Tarot - Cups"); }
+static void c_pent(void) { give_tarot_suit(1); ui_notify("Tarot - Pentacles"); }
+static void c_swor(void) { give_tarot_suit(2); ui_notify("Tarot - Swords"); }
+static void c_wand(void) { give_tarot_suit(3); ui_notify("Tarot - Wands"); }
+static void c_tarot_all(void) { for (int s = 0; s < 4; s++) give_tarot_suit(s); ui_notify("full tarot deck"); }
+static void c_coins(void)  { give_set(COIN_LIST,  NTAB(COIN_LIST));  ui_notify("Coins set given"); }
+static void c_arrows(void) { give_set(ARROW_LIST, NTAB(ARROW_LIST)); ui_notify("Arrowheads set given"); }
+static void c_heir(void)   { give_set(HEIR_LIST,  NTAB(HEIR_LIST));  ui_notify("Heirlooms set given"); }
+static void c_jewel(void)  { give_set(JEWEL_LIST, NTAB(JEWEL_LIST)); ui_notify("Jewelry set given"); }
+static void c_bottle(void) { give_set(BOTTLE_LIST, NTAB(BOTTLE_LIST)); ui_notify("bottles set given"); }
+static void c_all(void) {
+    for (int s = 0; s < 4; s++) give_tarot_suit(s);
+    give_set(COIN_LIST, NTAB(COIN_LIST)); give_set(ARROW_LIST, NTAB(ARROW_LIST));
+    give_set(HEIR_LIST, NTAB(HEIR_LIST)); give_set(JEWEL_LIST, NTAB(JEWEL_LIST));
+    ui_notify("ALL sets given");
+}
+static void page_coll_tarot(void) {
+    ui_title("Tarot Deck");
+    ui_action("Give Tarot - Cups", c_cups);
+    ui_action("Give Tarot - Pentacles", c_pent);
+    ui_action("Give Tarot - Swords", c_swor);
+    ui_action("Give Tarot - Wands", c_wand);
+    ui_action("Give Full Tarot Deck", c_tarot_all);
+}
+static void page_coll_misc(void) {
+    ui_title("Bottles / Trader Goods");
+    ui_action("Give All Alcohol Bottles", c_bottle);
+    ui_action("Give Full Tarot Deck", c_tarot_all);
+    ui_action("Give ALL Sets", c_all);
+}
+static void page_coll(void) {
+    ui_title("Collectibles");
+    ui_submenu("Tarot Deck", page_coll_tarot);
+    ui_action("Give Coins Set", c_coins);
+    ui_action("Give Arrowheads Set", c_arrows);
+    ui_action("Give Heirlooms Set", c_heir);
+    ui_action("Give Jewelry Set", c_jewel);
+    ui_submenu("Bottles / Trader Goods", page_coll_misc);
+    ui_action("Give ALL Sets", c_all);
+}
+
+static void w_time(unsigned h) { nat_call(g_base, OFF_SET_CLOCK_TIME, (uint64_t[]){h, 0u, 0u}, 3); }
+static void w_morn(void) { w_time(8u);  ui_notify("Time: Morning"); }
+static void w_noon(void) { w_time(12u); ui_notify("Time: Noon"); }
+static void w_even(void) { w_time(19u); ui_notify("Time: Evening"); }
+static void w_mid(void)  { w_time(0u);  ui_notify("Time: Midnight"); }
+static void page_settings(void) {
+    ui_title("Settings Extra");
+    ui_action("Save Settings", ini_save);
+    ui_action("Load Settings", ini_load);
+    ui_action("Delete Extra Config", ini_del);
+}
+static void page_world(void) {
+    ui_title("World / Extras");
+    ui_action("Time: Morning", w_morn);
+    ui_action("Time: Noon", w_noon);
+    ui_action("Time: Evening", w_even);
+    ui_action("Time: Midnight", w_mid);
+    ui_submenu("Settings Extra", page_settings);
+    ui_action("Delete Last Spawned", t_del_last);
+}
+
+/* ---------- 6. ROOT ---------- */
+static void rdr2_root(void) {
+    features_build_root();
+    ui_submenu("Player Extra", page_player);
+    ui_submenu("Weapons Extra", page_weapons);
+    ui_submenu("Model Changer", page_model);
+    ui_submenu("Spawn Peds", page_peds);
+    ui_submenu("Legendary Animals", page_legend);
+    ui_submenu("Horse Spawner", page_horse);
+    ui_submenu("Vehicle Spawner", page_veh);
+    ui_submenu("Train Creator", page_train);
+    ui_submenu("Fast Travel", page_travel);
+    ui_submenu("Collectibles", page_coll);
+    ui_submenu("World / Extras", page_world);
+    ui_title("RDR2 MENU");
+}
+
+/* ---------- 7. per-frame apply ---------- */
+static void rdr2_apply(uint64_t base) {
+    static int loaded = 0, prev_rag = -1, prev_hud = -1, prev_clip = -1;
+    static int pfire = 0, plight = 0, bprimed = 0;
+    static float blx = 0, bly = 0, blz = 0;
+    static float wpx = 0, wpy = 0, wpz = 0; static int wp_have = 0;
+    static unsigned lf = 0;
+
+    if (!loaded) { loaded = 1; ini_load(); if (!s_scanned) rdr2_scan(); }
+
+    int ped = t_ped();
+    if (!ped) return;
+
+    int rag = (T.no_ragdoll || T.anti_lasso) ? 0 : 1;
+    if (rag != prev_rag) {
+        if (nat_ok(H_SET_PED_CAN_RAGDOLL))
+            nh(H_SET_PED_CAN_RAGDOLL, (uint64_t[]){(uint32_t)ped, (uint32_t)rag}, 2);
+        prev_rag = rag;
+    }
+
+    if (T.cores)
+        for (int i = 0; i < 3; i++)
+            nat_call(base, OFF__SET_ATTRIBUTE_CORE_VALUE,
+                     (uint64_t[]){(uint32_t)ped, (uint32_t)i, 100u}, 3);
+
+    if (T.overcores)
+        for (int i = 0; i < 3; i++)
+            nat_call(base, OFF__ENABLE_ATTRIBUTE_CORE_OVERPOWER,
+                     (uint64_t[]){(uint32_t)ped, 1u}, 2);
+
+    int hud = T.hide_hud ? 0 : 1;
+    if (hud != prev_hud) {
+        if (nat_ok(H_DISPLAY_HUD)) NH1(H_DISPLAY_HUD, (uint32_t)hud);
+        prev_hud = hud;
+    }
+
+    int clip = T.inv_clip ? 1 : 0;
+    if (clip != prev_clip) {
+        nat_call(base, OFF__SET_PED_INFINITE_AMMO_CLIP,
+                 (uint64_t[]){(uint32_t)ped, (uint32_t)clip}, 2);
+        prev_clip = clip;
+    }
+
+    if (T.noclip && (int)nat_call(base, OFF_IS_PED_SPRINTING, (uint64_t[]){(uint32_t)ped}, 1)) {
+        int sp = T.noclip_speed < 1 ? 1 : (T.noclip_speed > 10 ? 10 : T.noclip_speed);
+        float hd = t_heading(ped);
+        SV3 p = t_pos(ped);
+        float k = 0.25f * (float)sp;
+        t_setpos((uint32_t)ped, p.x - t_sin(hd) * k, p.y + t_cos(hd) * k, p.z + 0.15f);
+    }
+
+    if (T.drunk && !(int)nat_call(base, OFF_IS_PED_RAGDOLL, (uint64_t[]){(uint32_t)ped}, 1)) {
+        unsigned fr = (unsigned)nat_call(base, OFF_GET_FRAME_COUNT, 0, 0);
+        float w = t_sin((float)(fr & 63u) * 5.6f) * 2.5f;
+        nat_call(base, OFF_APPLY_FORCE_TO_ENTITY,
+          (uint64_t[]){(uint32_t)ped, 1u, fx(w), 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1}, 14);
+    }
+
+    if (T.fire_bullets || T.lightning_bullets) {
+        if (!pfire && !plight) bprimed = 0;
+        SV3 c; memset(&c, 0, sizeof c);
+        int hit = (int)nat_call(base, OFF_GET_PED_LAST_WEAPON_IMPACT_COORD,
+                                (uint64_t[]){(uint32_t)ped, (uint64_t)(uintptr_t)&c}, 2);
+        if (hit && (!bprimed || c.x != blx || c.y != bly || c.z != blz)) {
+            if (bprimed)
+                t_explode((uint32_t)ped, c.x, c.y, c.z,
+                          T.lightning_bullets ? 25 : 4,
+                          T.lightning_bullets ? 2.0f : 1.0f);
+            blx = c.x; bly = c.y; blz = c.z; bprimed = 1;
+        }
+    } else bprimed = 0;
+    pfire = T.fire_bullets; plight = T.lightning_bullets;
+
+    int horse = (T.flaming_hooves || T.horse_clean || T.horse_cores) ? t_horse() : 0;
+
+    if (T.flaming_hooves && horse) {
+        unsigned fr = (unsigned)nat_call(base, OFF_GET_FRAME_COUNT, 0, 0);
+        if (fr - lf > 12u) {
+            lf = fr;
+            SV3 p = t_pos(horse);
+            t_explode((uint32_t)horse, p.x, p.y, p.z, 4, 0.4f);
+        }
+    }
+    if (T.horse_clean && horse) {
+        nat_call(base, OFF_CLEAR_PED_ENV_DIRT, (uint64_t[]){(uint32_t)horse}, 1);
+        nat_call(base, OFF_CLEAR_PED_WETNESS,  (uint64_t[]){(uint32_t)horse}, 1);
+        nat_call(base, OFF__SET_PED_DIRT_CLEANED,
+                 (uint64_t[]){(uint32_t)horse, fx(0.0f), (uint64_t)-1, 1u, 1u}, 5);
+    }
+    if (T.horse_cores && horse)
+        for (int i = 0; i < 3; i++)
+            nat_call(base, OFF__SET_ATTRIBUTE_CORE_VALUE,
+                     (uint64_t[]){(uint32_t)horse, (uint32_t)i, 100u}, 3);
+
+    if (T.inv_veh && s_last && s_last_veh && t_exists(s_last))
+        nat_call(base, OFF_SET_ENTITY_INVINCIBLE, (uint64_t[]){(uint32_t)s_last, 1u}, 2);
+
+    if (T.auto_wp) {
+        float w[3];
+        if (t_waypoint(w)) {
+            if (!wp_have || w[0] != wpx || w[1] != wpy || w[2] != wpz) {
+                wp_have = 1; wpx = w[0]; wpy = w[1]; wpz = w[2];
+                t_setpos((uint32_t)ped, w[0], w[1], w[2] + 1.0f);
+            }
+        }
+    } else wp_have = 0;
+}
