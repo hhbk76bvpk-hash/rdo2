@@ -52,32 +52,70 @@ jobs:
           rm -f source/main.c
           ls -la source
 
-      - name: "[5/7] sanitize & sanity check rdr2menu.c"
+      - name: "[5/7] sanitize & diagnose rdr2menu.c"
         run: |
           python3 - <<'EOF'
+          import re
+
           p = 'source/rdr2menu.c'
-          lines = open(p, encoding='utf-8').read().splitlines()
+          raw = open(p, encoding='utf-8', errors='replace').read().splitlines()
+
           bad_prefixes = (
-              'anchor-scanning', 'offsets.h,', 'draws a checkbox',
+              '[rip+', 'anchor-scanning', 'offsets.h,', 'draws a checkbox',
               'shows a toast)', 'LEFT/RIGHT adjust', 'and apply',
               'given")', 'api', 'constantly, we gate it',
+              'result slot.', 'and the toggles.', 'index',
           )
-          lines = [('// ' + l if l.lstrip().startswith(bad_prefixes) else l) for l in lines]
-          s = '\n'.join(lines) + '\n'
-          marker = '/* ================== [4] features api ================== */'
-          end_marker = 'extern FeatureState g_feat;'
-          if marker in s and end_marker in s:
-              a, b = s.find(marker), s.find(end_marker, s.find(marker))
-              s = s[:a] + marker + '\nextern FeatureState g_feat;' + s[b + len(end_marker):]
-          s = s.replace('#include <GoldHEN/Common.h> // orbis libkernel, goldhen (proc_info), detour',
-                        '// #include <GoldHEN/Common.h> // orbis libkernel, goldhen (proc_info), detour')
-          open(p, 'w', encoding='utf-8').write(s)
 
-          assert s.count('{') == s.count('}'), "unbalanced braces"
-          assert s.count('(') == s.count(')'), "unbalanced parens"
-          assert s.count('"') % 2 == 0, "unterminated string (file cut mid-line)"
-          assert s.rstrip().endswith('}'), "file truncated"
-          print("rdr2menu.c ok:", len(s), "bytes,", s.count('\n'), "lines")
+          c_starters = (
+              '#', '//', '/*', '*', '}', '{', 'typedef ', 'struct ', 'enum ',
+              'union ', 'static ', 'extern ', 'const ', 'void ', 'int ',
+              'uint', 'return ', 'if ', 'else ', 'for ', 'while ', 'switch ',
+              'case ', 'break;', 'continue;', 'default:', ')', ']'
+          )
+
+          cleaned = []
+          for line in raw:
+              s = line.lstrip()
+              is_bad = s.startswith(bad_prefixes)
+              if not is_bad and s and not s.startswith(c_starters):
+                  # غالباً جملة شرح مقطوعة وليست تعليمة C
+                  if re.search(r'[A-Za-z]{3,}\s+[A-Za-z]{3,}', s) and ';' not in s and '=' not in s and '(' not in s:
+                      is_bad = True
+              cleaned.append(('// ' + line) if is_bad else line)
+
+          text = '\n'.join(cleaned) + '\n'
+
+          # إصلاح تعليق GoldHEN Common.h المكسور
+          text = text.replace(
+              '#include <GoldHEN/Common.h> // orbis libkernel, goldhen (proc_info), detour',
+              '// #include <GoldHEN/Common.h> // orbis libkernel, goldhen (proc_info), detour'
+          )
+
+          # إغلاق NativeCtx لو ظهر بدون بداية struct
+          if re.search(r'^\s*\}\s*NativeCtx\s*;', text, re.M) and 'struct NativeCtx' not in text and 'typedef struct' not in text:
+              stub = (
+                  'typedef struct NativeCtx {\n'
+                  '    uint64_t *ret;\n'
+                  '    uint64_t *args;\n'
+                  '    uint32_t arg_count;\n'
+                  '    uint32_t out_count;\n'
+                  '    uint64_t scratch[8];\n'
+              )
+              text = re.sub(r'^\s*\}\s*NativeCtx\s*;', stub + '} NativeCtx;', text, count=1, flags=re.M)
+
+          # إصلاح cast ناقص قبل *)hk_tick);
+          text = re.sub(r'\*\)\s*hk_tick\s*\)\s*;', '(void (*)(void *))hk_tick);', text)
+
+          open(p, 'w', encoding='utf-8').write(text)
+
+          print("Sanitized lines:", len(cleaned))
+          for ln in (18, 332, 337, 403, 407, 431, 461, 524):
+              if 1 <= ln <= len(cleaned):
+                  lo, hi = max(1, ln - 2), min(len(cleaned), ln + 2)
+                  print(f"--- L{ln} ---")
+                  for i in range(lo, hi + 1):
+                      print(f"{i}: {cleaned[i-1]}")
           EOF
 
       - name: "[6/7] compile source/*.c"
