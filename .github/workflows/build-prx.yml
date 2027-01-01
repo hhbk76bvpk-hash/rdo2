@@ -1,11 +1,11 @@
-\name: build rdr2menu
+name: build rdr2menu
 
 on:
   workflow_dispatch:
   push:
     paths:
       - 'source/**'
-      - '.github/workflows/build.yml'
+      - '.github/workflows/build-prx.yml'
 
 jobs:
   build:
