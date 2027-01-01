@@ -28,7 +28,7 @@ jobs:
           curl -sL https://github.com/illusion0001/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.tar.gz \
             | tar xz -C "$GITHUB_WORKSPACE"
           echo "OO_PS4_TOOLCHAIN=$PS4_TOOLCHAIN" >> "$GITHUB_ENV"
-          ls -la "$PS4_TOOLCHAIN/lib" | head -20
+          ls -la "$PS4_TOOLCHAIN/lib" | sed -n '1,20p'
 
       - name: "[3/7] GoldHEN Plugins SDK"
         run: |
