@@ -13,7 +13,7 @@ Settings / RDO ONLINE
 #include <GoldHEN/Common.h>
 /* ================== [1] offsets ================== */
 // rdr2 ps4 CUSA08519 game 1.32. ALL handler offsets below were resolved by
-anchor-scanning
+// anchor-scanning
 // bin/eboot.bin for each native's 64-bit hash (mov rcx,<hash> ; lea rdx,
 [rip+disp]). generated,
 // do not hand-edit; re-run the scan if the eboot changes. vaddr = file offset
@@ -332,7 +332,7 @@ void* args; // +0x10
 } NativeCtx;
 typedef void (*native_fn)(NativeCtx*);
 // generic native call. base = running eboot base, off = handler offset in
-offsets.h,
+// offsets.h,
 // a/n = up to 16 input slots (ped handles go in the low dword). returns the
 result slot.
 static inline uint64_t nat_call(uint64_t base, uint64_t off, const uint64_t *a,
@@ -362,20 +362,20 @@ void ui_tick(void);
 // immediate-mode items, called from inside a page build fn:
 void ui_title(const char *label); // sets the banner text
 void ui_toggle(const char *label, int *state); // ACCEPT flips *state,
-draws a checkbox
+// draws a checkbox
 void ui_submenu(const char *label, void (*page)(void)); // ACCEPT pushes page
 void ui_action(const char *label, void (*fn)(void)); // ACCEPT calls fn (and
-shows a toast)
+// shows a toast)
 void ui_scroll_int(const char *label, int *val, int lo, int hi, int step); //
-LEFT/RIGHT adjust
+// LEFT/RIGHT adjust
 void ui_scroll_opt(const char *label, int *idx, const char *const *opts, int
 count); // LEFT/RIGHT cycle
 void ui_scroll_opt_apply(const char *label, int *idx, const char *const *opts,
 int count,
 void (*apply)(int id), int id); // X/LEFT/RIGHT cycle
-and apply
+// and apply
 // show a toast for ~2.5s (actions call this for messages like "all weapons
-given")
+// given")
 void ui_notify(const char *msg);
 /* ================== [4] features api ================== */
 typedef struct {
@@ -402,8 +402,8 @@ void config_load(void); // call once at start; no-op if the file is absent
 void config_save(void); // write the current toggle/scroller state
 void config_delete(void); // remove the file (does not touch live state)
 /* ================== [6] main / module entry ================== */
-#include <GoldHEN/Common.h> // orbis libkernel, goldhen (proc_info), detour
-api
+// #include <GoldHEN/Common.h> // orbis libkernel, goldhen (proc_info), detour
+// api
 #ifndef attr_public
 #define attr_public __attribute__((visibility("default")))
 #endif
@@ -417,7 +417,7 @@ static int g_hooked = 0;
 static unsigned g_lastFrame = 0;
 typedef void (*get_player_ped_t)(NativeCtx *);
 // per-frame tick on the script thread: the game calls GET_PLAYER_PED
-constantly, we gate it
+// constantly, we gate it
 // down to once per rendered frame with GET_FRAME_COUNT, then run input, menu
 and the toggles.
 static void hk_tick(NativeCtx *ctx) {
@@ -498,8 +498,7 @@ char escaped[512], buf[768];
 ui_escape_text(escaped, sizeof escaped, text);
 snprintf(buf, sizeof buf,
 "<TEXTFORMAT INDENT='0' LEFTMARGIN='0' RIGHTMARGIN='0' LEADING='0'>"
-"<FONT FACE='$%s' COLOR='#%s' SIZE='%d'><P
-ALIGN='%s'>%s</P></FONT></TEXTFORMAT>",
+"<FONT FACE='$%s' COLOR='#%s' SIZE='%d'><P ALIGN='%s'>%s</P></FONT></TEXTFORMAT>",
 face, hex, size, align, escaped);
 // same two-step wrap the base uses: literal -> color string -> submit
 uint64_t a1[3] = { 10, UI_PTR("LITERAL_STRING"), UI_PTR(buf) };
@@ -715,11 +714,9 @@ int scroller = selected->kind == UI_SCROLL_INT || selected->kind ==
 UI_SCROLL_OPT;
 float helpY = firstRowY + (s_itemCount - 0.5f) * rowH + 0.006f;
 ui_draw_rect(MX + dx, helpY + 0.027f, MW, 0.054f, 18, 14, 10, 235);
-ui_draw_text(scroller ? "D-pad Left / Right: change" : "D-pad Up / Down:
-navigate",
+ui_draw_text(scroller ? "D-pad Left / Right: change" : "D-pad Up / Down: navigate",
 textL + dx, helpY + 0.003f, 16, "body", "E8D9B8", "LEFT");
-ui_draw_text(scroller ? (selected->apply ? "X: apply O: back" : "X: next
-value O: back") : "X: select O: back",
+ui_draw_text(scroller ? (selected->apply ? "X: apply O: back" : "X: next value O: back") : "X: select O: back",
 textL + dx, helpY + 0.026f, 16, "body", "E8D9B8", "LEFT");
 // toast at the bottom-center (toggles + action messages via ui_notify)
 if (s_noteTimer > 0 && s_noteMsg[0]) {
@@ -866,10 +863,9 @@ static const char *const FIELD[] = {
 #define NFIELDS (sizeof(FIELD) / sizeof(FIELD[0]))
 static int *field_ptr(int i) {
 // FeatureState is a flat run of ints in declaration order - index into it
-// ponytail: a table of &g_feat.x would be safer against reordering;
-revisit if fields split
-_Static_assert(sizeof(FeatureState) / sizeof(int) >= 23, "field table out
-of sync");
+// ponytail: // a table of &g_feat.x would be safer against reordering;
+// revisit if fields split
+_Static_assert(sizeof(FeatureState) / sizeof(int) >= 23, "field table out of sync");
 return &g_feat.god + i;
 }
 void config_load(void) {
@@ -3656,8 +3652,7 @@ static const char *const OF_BEARDS_CHOPS_N[] = { "Beard Chops 000 (4FB035E3)",
 static const uint32_t OF_BEARDS_MUSTACHE[] = { 0x0CE2B7AEu, 0xAFA9EC70u,
 0xEAD62A92u, 0xA0E6A078u, 0x611B0DCFu, 0x876C5E60u };
 static const char *const OF_BEARDS_MUSTACHE_N[] = { "Mustache 000 (0CE2B7AE)",
-"Mustache 001 (AFA9EC70)", "Mustache 002 (EAD62A92)", "Stache 002", "Stache
-Handlebar", "Stache Normal" };
+"Mustache 001 (AFA9EC70)", "Mustache 002 (EAD62A92)", "Stache 002", "Stache Handlebar", "Stache Normal" };
 static const OutfitCategory OUTFIT_BEARDS[] = {
 { "Beard Chin", OF_BEARDS_CHIN, OF_BEARDS_CHIN_N, 4, 0x15D3C7F2 },
 { "Beard Chops", OF_BEARDS_CHOPS, OF_BEARDS_CHOPS_N, 4, 0xB6B63737 },
@@ -3671,8 +3666,7 @@ static const OutfitCategory OUTFIT_BEARDS[] = {
 #define RDO_ARGS 16
 typedef struct { uint64_t h; const char *name; uint16_t sig; } RdoNat;
 static const char *const RDO_TYPE[] = {
-"Any","int","float","BOOL","Entity","Player","Ped","Hash","char*","const
-char*",
+"Any","int","float","BOOL","Entity","Player","Ped","Hash","char*","const char*",
 "Any*","int*","BOOL*","Hash*","float*","Vector3*","Vehicle","Object","Pickup",
 "ScrHandle","Volume","AnimScene","ItemSet","PropSet","Entity*"
 };
@@ -3710,10 +3704,7 @@ static const char *const RDO_SIG[] = {
 "kbk", "jjjb"
 };
 static const char *const RDO_NSNAME[RDO_NS] =
-{ "NETWORK","PLAYER","STATS","ITEMDATABASE","DATABINDING","INVENTORY","TELEMETR
-Y","MINIGAME","COMPENDIUM","SOCIALCLUB","COLLECTABLE","POSSE","UILOG","ATTRIBUT
-E","UIFEED","NETSHOPPING","VOICE","UIAPPS","CREW","UISTATEMACHINE","UNLOCK","MO
-NEY","UISTICKYFEED","COMPAPP","GOOGLE_ANALYTICS","UIEVENTS","SOCIALCLUBFEED" };
+{ "NETWORK","PLAYER","STATS","ITEMDATABASE","DATABINDING","INVENTORY","TELEMETR Y","MINIGAME","COMPENDIUM","SOCIALCLUB","COLLECTABLE","POSSE","UILOG","ATTRIBUT E","UIFEED","NETSHOPPING","VOICE","UIAPPS","CREW","UISTATEMACHINE","UNLOCK","MO NEY","UISTICKYFEED","COMPAPP","GOOGLE_ANALYTICS","UIEVENTS","SOCIALCLUBFEED" };
 static const uint16_t RDO_NSFIRST[RDO_NS] =
 { 0,566,961,1049,1133,1216,1299,1377,1425,1459,1492,1523,1554,1584,1611,1638,16
 62,1686,1705,1723,1735,1744,1752,1760,1765,1769,1773 };
@@ -4119,8 +4110,7 @@ static const RdoNat RDO[] = {
 {0x90986E8876CE0A83ULL,"PARTICIPANT_ID",0},
 {0x57A3BDDAD8E5AA0AULL,"PARTICIPANT_ID_TO_INT",0},
 {0x0EDEC3C276198689ULL,"PED_TO_NET",19},
-{0x89D803CD48622150ULL,"PREVENT_MIGRATION_OF_ENTITIES_IN_FAST_INSTANCE_FOR_LOCA
-L_PLAYER",6},
+{0x89D803CD48622150ULL,"PREVENT_MIGRATION_OF_ENTITIES_IN_FAST_INSTANCE_FOR_LOCA L_PLAYER",6},
 {0x7182EDDA1EE7DB5AULL,"PREVENT_NETWORK_ID_MIGRATION",1},
 {0xE7DDA8BD3BCF751CULL,"RESERVE_NETWORK_CLIENT_MISSION_OBJECTS",1},
 {0x807E119F80231732ULL,"RESERVE_NETWORK_CLIENT_MISSION_PEDS",1},
@@ -4605,8 +4595,7 @@ L_PLAYER",6},
 {0xB16223CB7DA965F0ULL,"_IS_SPECIAL_ABILITY_ACTIVE",2},
 {0xDE6C85975F9D4894ULL,"_IS_SPECIAL_ABILITY_ENABLED",2},
 {0x28A13BF6B05C3D83ULL,"_MODIFY_INFINITE_TRAIL_VISION",10},
-{0xFB0E622B401884D3ULL,"_MODIFY_PLAYER_DISCOVERED_CHARACTER_NAME_MP_SET_UNDISCO
-VERED",4},
+{0xFB0E622B401884D3ULL,"_MODIFY_PLAYER_DISCOVERED_CHARACTER_NAME_MP_SET_UNDISCO VERED",4},
 {0x0751D461F06E41CEULL,"_MODIFY_PLAYER_UI_PROMPT",185},
 {0xA3DB37EDF9A74635ULL,"_MODIFY_PLAYER_UI_PROMPT_FOR_PED",186},
 {0x0760D6F70EBCC05CULL,"_NETWORK_HAS_PLAYER_VALID_PED",2},
@@ -4820,8 +4809,7 @@ VERED",4},
 },
 {0x1FC25AEB5F76B38DULL,"_ITEMDATABASE_GET_AWARD_ACQUIRE_COST",32},
 {0x12DF9C58201DD19AULL,"_ITEMDATABASE_GET_AWARD_ACQUIRE_COST_COUNT",4},
-{0xF540239F9937033BULL,"_ITEMDATABASE_GET_AWARD_ACQUIRE_COST_COUNT_FROM_COST_TY
-PE",9},
+{0xF540239F9937033BULL,"_ITEMDATABASE_GET_AWARD_ACQUIRE_COST_COUNT_FROM_COST_TY PE",9},
 {0xE81D0378A384E755ULL,"_ITEMDATABASE_GET_AWARD_COST_MODIFIERS",13},
 {0xD076DB9B96FAADF1ULL,"_ITEMDATABASE_GET_AWARD_INFO",13},
 {0x3FAA928A79591761ULL,"_ITEMDATABASE_GET_AWARD_ITEM_COUNT",4},
@@ -4852,8 +4840,7 @@ PE",9},
 {0x4A79B41B4EB91F4EULL,"_ITEMDATABASE_GET_SHOP_INVENTORIES_ITEM_INFO",32},
 {0xCFB06801F5099B25ULL,"_ITEMDATABASE_GET_SHOP_INVENTORIES_ITEM_INFO_BY_KEY",37
 },
-{0x76C752D788A76813ULL,"_ITEMDATABASE_GET_SHOP_INVENTORIES_REQUIREMENT_GROUP_IN
-FO",46},
+{0x76C752D788A76813ULL,"_ITEMDATABASE_GET_SHOP_INVENTORIES_REQUIREMENT_GROUP_IN FO",46},
 {0xE0EA5C031AE5539FULL,"_ITEMDATABASE_GET_SHOP_INVENTORIES_REQUIREMENT_INFO",23
 6},
 {0x66A6D76B6BB999B4ULL,"_ITEMDATABASE_GET_SHOP_LAYOUT_INFO",13},
@@ -4922,12 +4909,9 @@ FO",46},
 {0x0C827D175F1292F3ULL,"_DATABINDING_GET_DATA_CONTAINER_FROM_CHILD_INDEX",11},
 {0x0C827D175F1292F2ULL,"_DATABINDING_GET_DATA_CONTAINER_FROM_PATH",14},
 {0xE96D7F9FEFCC105FULL,"_DATABINDING_GET_ITEM_CONTEXT_BY_INDEX",20},
-{0xEE97A05C05F16E41ULL,"_DATABINDING_INSERT_UI_ITEM_TO_LIST_FROM_CONTEXT_HASH_A
-LIAS",113},
-{0x5859E970794D92F3ULL,"_DATABINDING_INSERT_UI_ITEM_TO_LIST_FROM_CONTEXT_STRING
-_ALIAS",242},
-{0x5740774F608E4FC8ULL,"_DATABINDING_INSERT_UI_ITEM_TO_LIST_FROM_PATH_STRING_AL
-IAS",243},
+{0xEE97A05C05F16E41ULL,"_DATABINDING_INSERT_UI_ITEM_TO_LIST_FROM_CONTEXT_HASH_A LIAS",113},
+{0x5859E970794D92F3ULL,"_DATABINDING_INSERT_UI_ITEM_TO_LIST_FROM_CONTEXT_STRING _ALIAS",242},
+{0x5740774F608E4FC8ULL,"_DATABINDING_INSERT_UI_ITEM_TO_LIST_FROM_PATH_STRING_AL IAS",243},
 {0x5EEFBD4B6D7CD6EBULL,"_DATABINDING_READ_DATA_BOOL",3},
 {0xA8EDE09FE07BD77FULL,"_DATABINDING_READ_DATA_BOOL_FROM_PARENT",24},
 {0x4CDC3FDDFAE07EB3ULL,"_DATABINDING_READ_DATA_BOOL_FROM_PARENT_BY_HASH",33},
@@ -4940,8 +4924,7 @@ IAS",243},
 {0x6323AD277C4A2AFBULL,"_DATABINDING_READ_DATA_STRING_FROM_PARENT",24},
 {0x5FE444EB67C70AD4ULL,"_DATABINDING_READ_FLOAT",4},
 {0x81D7183E7A8ECA72ULL,"_DATABINDING_READ_HASH",4},
-{0xF68B1726EAF7B285ULL,"_DATABINDING_REMOVE_BINDING_ARRAY_ITEM_BY_DATA_CONTEXT_
-ID",33},
+{0xF68B1726EAF7B285ULL,"_DATABINDING_REMOVE_BINDING_ARRAY_ITEM_BY_DATA_CONTEXT_ ID",33},
 {0x0AE9938D0541F2DAULL,"_DATABINDING_REMOVE_DATA_ENTRY",4},
 {0x6318FB3BE37E11B3ULL,"_DATABINDING_REMOVE_UI_ITEM_FROM_LIST_BY_INDEX",11},
 {0x0AE7138D0541F2DEULL,"_DATABINDING_SET_TEMPLATED_UI_ITEM_HASH_ALIAS",244},
@@ -4952,8 +4935,7 @@ ID",33},
 {0xC70041408E16BE2DULL,"_DATABINDING_WRITE_DATA_GANG_ID",38},
 {0xACDEF586BD71B1FDULL,"_DATABINDING_WRITE_DATA_HASH_STRING",33},
 {0x0971F04E1EAA7AE8ULL,"_DATABINDING_WRITE_DATA_HASH_STRING_FROM_PARENT",72},
-{0x20209529689E0953ULL,"_DATABINDING_WRITE_DATA_HASH_STRING_FROM_PARENT_BY_HASH
-",56},
+{0x20209529689E0953ULL,"_DATABINDING_WRITE_DATA_HASH_STRING_FROM_PARENT_BY_HASH ",56},
 {0x335C3F6B3766B8D9ULL,"_DATABINDING_WRITE_DATA_INT",20},
 {0x9EFA98238BA08FC4ULL,"_DATABINDING_WRITE_DATA_INT_FROM_PARENT",114},
 {0x9D6E10A41D6ED6ECULL,"_DATABINDING_WRITE_DATA_INT_FROM_PARENT_BY_HASH",56},
@@ -4992,8 +4974,7 @@ ID",33},
 {0x4C543D5DFCD2DAFDULL,"_INVENTORY_COMPARE_GUIDS",23},
 {0xC04F47D488EF9EBAULL,"_INVENTORY_COPY_ITEM_TO_INVENTORY",271},
 {0x3112ADB9D5F3426BULL,"_INVENTORY_COPY_ITEM_TO_MISSION_INVENTORY",74},
-{0x9D21B185ABC2DBC4ULL,"_INVENTORY_CREATE_CATALOG_ITEM_INSPECTION_EFFECTS_ENTRY
-",265},
+{0x9D21B185ABC2DBC4ULL,"_INVENTORY_CREATE_CATALOG_ITEM_INSPECTION_EFFECTS_ENTRY ",265},
 {0x9D21B185ABC2DBC5ULL,"_INVENTORY_CREATE_CATALOG_ITEM_INSPECTION_STATS_ENTRY",
 266},
 {0x80D78BDC9D88EF07ULL,"_INVENTORY_CREATE_ITEM_COLLECTION",257},
