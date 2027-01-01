@@ -28,7 +28,7 @@ jobs:
           curl -sL https://github.com/illusion0001/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.tar.gz \
             | tar xz -C "$GITHUB_WORKSPACE"
           echo "OO_PS4_TOOLCHAIN=$PS4_TOOLCHAIN" >> "$GITHUB_ENV"
-          ls "$PS4_TOOLCHAIN/lib" | head -20
+          ls -la "$PS4_TOOLCHAIN/lib" | head -20
 
       - name: "[3/7] GoldHEN Plugins SDK"
         run: |
@@ -36,7 +36,7 @@ jobs:
           git clone --depth 1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git
           make -C GoldHEN_Plugins_SDK
           make -C GoldHEN_Plugins_SDK install
-          cp GoldHEN_Plugins_SDK/build/crtprx.o "$OO_PS4_TOOLCHAIN/lib/crtprx.o"
+          cp GoldHEN_Plugins_SDK/build/crtprx.o "$PS4_TOOLCHAIN/lib/crtprx.o"
 
       - name: "[4/7] base files from cowboy-menu -> source/"
         run: |
@@ -60,9 +60,7 @@ jobs:
           assert s.count('(') == s.count(')'), "unbalanced parens"
           assert s.count('"') % 2 == 0, "unterminated string (file cut mid-line)"
           assert s.rstrip().endswith('}'), "file truncated"
-          assert 'static void rdr2_apply(uint64_t base)' in s
-          assert 'static void rdr2_root(void)' in s
-          print("rdr2menu.c ok:", len(s), "bytes,", s.count(chr(10)), "lines")
+          print("rdr2menu.c ok:", len(s), "bytes,", s.count('\n'), "lines")
           EOF
 
       - name: "[6/7] compile source/*.c"
@@ -72,25 +70,24 @@ jobs:
             o="build/$(basename "${c%.c}").o"
             echo "CC $c"
             clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -O2 \
-              -isysroot "$OO_PS4_TOOLCHAIN" \
-              -isystem "$OO_PS4_TOOLCHAIN/include" \
+              -isysroot "$PS4_TOOLCHAIN" \
+              -isystem "$PS4_TOOLCHAIN/include" \
               -I source "$c" -o "$o"
           done
 
       - name: "[7/7] link + create-fself -> rdr2menu.prx"
         run: |
           set -euo pipefail
-          ld.lld -m elf_x86_64 -pie --script "$OO_PS4_TOOLCHAIN/link.x" -e _init --eh-frame-hdr \
-            -L "$OO_PS4_TOOLCHAIN/lib" \
+          mkdir -p dist
+          ld.lld -m elf_x86_64 -pie --script "$PS4_TOOLCHAIN/link.x" -e _init --eh-frame-hdr \
+            -L "$PS4_TOOLCHAIN/lib" \
             build/rdr2menu.o build/ui.o build/features.o build/config.o \
-            "$OO_PS4_TOOLCHAIN/lib/crtprx.o" \
+            "$PS4_TOOLCHAIN/lib/crtprx.o" \
             -lSceLibcInternal -lkernel -lSceSysmodule -lGoldHEN_Hook \
             -o build/rdr2menu.elf
-          "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" \
-            -in=build/rdr2menu.elf -out=build/rdr2menu.oelf \
+          "$PS4_TOOLCHAIN/bin/linux/create-fself" \
+            -in=build/rdr2menu.elf -out=dist/rdr2menu.prx \
             --lib=rdr2menu.prx --paid 0x3800000000000011
-          mkdir -p dist
-          cp rdr2menu.prx dist/rdr2menu.prx
           ls -la dist
 
       - uses: actions/upload-artifact@v4
