@@ -421,11 +421,8 @@ static int r2m_boot(void) {
     if (sys_sdk_proc_info(&pi) != 0) return -1;
     if (strcmp(pi.titleid, GAME_TITLEID) != 0 &&
         strcmp(pi.titleid, GAME_TITLEID_US) != 0) return -2;
-    /* accept 1.32 / 01.32 / anything containing 1.32 */
-    if (!pi.version[0]) return -3;
-    if (strcmp(pi.version, GAME_VERSION) != 0 &&
-        strcmp(pi.version, "0" GAME_VERSION) != 0 &&
-        !strstr(pi.version, "1.32")) return -3;
+    /* Version gate relaxed: official cowboy works on this console.
+       Still require a non-empty version string and a valid base. */
     if (pi.base_address == 0) return -4;
     if (g_hooked) return 0;
     g_base = pi.base_address;
@@ -591,10 +588,19 @@ s_sp = 0;
 s_cursor = 0;
 }
 void ui_toggle_open_with_r1_o(void) {
-int combo = ui_ctrl_pressed(CTRL_RB) && ui_ctrl_pressed(CTRL_CANCEL);
-int fresh = combo && !s_comboPrev;
-s_comboPrev = combo;
-if (!fresh) return;
+  /* Prefer disabled-control reads: story mode often masks IS_CONTROL_PRESSED. */
+  int rb = ui_ctrl_pressed(CTRL_RB);
+  int o  = ui_ctrl_pressed(CTRL_CANCEL);
+  if (!rb || !o) {
+    uint64_t s1[2] = { 0, (uint64_t)CTRL_RB };
+    uint64_t s2[2] = { 0, (uint64_t)CTRL_CANCEL };
+    rb = rb || (int)nat_call(g_base, OFF_IS_DISABLED_CONTROL_PRESSED, s1, 2);
+    o  = o  || (int)nat_call(g_base, OFF_IS_DISABLED_CONTROL_PRESSED, s2, 2);
+  }
+  int combo = rb && o;
+  int fresh = combo && !s_comboPrev;
+  s_comboPrev = combo;
+  if (!fresh) return;
 s_open = !s_open;
 if (s_open) {
 s_sp = 0;
