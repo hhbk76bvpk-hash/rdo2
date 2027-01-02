@@ -468,8 +468,6 @@ int32_t module_stop(size_t argc, const void *args) {
     }
     return 0;
 }
-return 0;
-}
 /* ================== [7] ui.c ================== */
 // ---- native arg packing helpers -------------------------------------------
 #define UI_PTR(p) ((uint64_t)(uintptr_t)(p))
