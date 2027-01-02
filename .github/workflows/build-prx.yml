@@ -15,14 +15,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: "[1/7] tools (clang + lld)"
+      - name: "[1/6] tools (clang + lld)"
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y llvm lld
           clang --version
 
-      - name: "[2/7] OpenOrbis toolchain"
+      - name: "[2/6] OpenOrbis toolchain"
         run: |
           set -euo pipefail
           curl -sL https://github.com/illusion0001/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.tar.gz \
@@ -30,7 +30,7 @@ jobs:
           echo "OO_PS4_TOOLCHAIN=$PS4_TOOLCHAIN" >> "$GITHUB_ENV"
           ls -la "$PS4_TOOLCHAIN/lib" | sed -n '1,20p'
 
-      - name: "[3/7] GoldHEN Plugins SDK"
+      - name: "[3/6] GoldHEN Plugins SDK"
         run: |
           set -euo pipefail
           git clone --depth 1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git
@@ -38,105 +38,53 @@ jobs:
           make -C GoldHEN_Plugins_SDK install
           cp GoldHEN_Plugins_SDK/build/crtprx.o "$PS4_TOOLCHAIN/lib/crtprx.o"
 
-      - name: "[4/7] base files from cowboy-menu -> source/"
+      - name: "[4/6] headers only (one-file build)"
         run: |
           set -euo pipefail
           BASE=https://raw.githubusercontent.com/ricardoofnl/cowboy-menu/main/src
-          mkdir -p source build
-          for f in offsets.h natives.h ui.h features.h config.h outfits.h ui.c features.c config.c; do
-            if [ ! -s "source/$f" ]; then
-              echo "fetch $f"
-              curl -fsSL -o "source/$f" "$BASE/$f"
-            fi
-          done
-          rm -f source/main.c
+          mkdir -p source build dist
+          if [ ! -s source/features.h ]; then
+            curl -fsSL -o source/features.h "$BASE/features.h"
+          fi
+          rm -f source/main.c source/ui.c source/features.c source/config.c
           ls -la source
+          grep -n "Detour_DetourFunction" source/rdr2menu.c || true
 
-      - name: "[5/7] sanitize & diagnose rdr2menu.c"
+      - name: "[5/6] compile source/rdr2menu.c only"
         run: |
-          python3 - <<'EOF'
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
           import re
-
-          p = 'source/rdr2menu.c'
-          raw = open(p, encoding='utf-8', errors='replace').read().splitlines()
-
-          bad_prefixes = (
-              '[rip+', 'anchor-scanning', 'offsets.h,', 'draws a checkbox',
-              'shows a toast)', 'LEFT/RIGHT adjust', 'and apply',
-              'given")', 'api', 'constantly, we gate it',
-              'result slot.', 'and the toggles.', 'index',
+          p = Path('source/rdr2menu.c')
+          t = p.read_text(encoding='utf-8', errors='replace')
+          t2, n = re.subn(
+              r'Detour_DetourFunction\s*\(\s*&g_detour\s*,\s*g_base\s*\+\s*OFF_GET_PLAYER_PED\s*,\s*[^;]+?\)\s*;',
+              'Detour_DetourFunction(&g_detour, g_base + OFF_GET_PLAYER_PED, (void *)hk_tick);',
+              t,
+              count=1,
           )
+          if n:
+              p.write_text(t2, encoding='utf-8')
+              print(f'normalized Detour line ({n})')
+          else:
+              print('Detour line already ok or pattern not found')
+          for i, line in enumerate((t2 if n else t).splitlines(), 1):
+              if 'Detour_DetourFunction' in line:
+                  print(f'{i}: {line.strip()}')
+          PY
+          echo "CC source/rdr2menu.c"
+          clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -O2 \
+            -isysroot "$PS4_TOOLCHAIN" \
+            -isystem "$PS4_TOOLCHAIN/include" \
+            -I source source/rdr2menu.c -o build/rdr2menu.o
 
-          c_starters = (
-              '#', '//', '/*', '*', '}', '{', 'typedef ', 'struct ', 'enum ',
-              'union ', 'static ', 'extern ', 'const ', 'void ', 'int ',
-              'uint', 'return ', 'if ', 'else ', 'for ', 'while ', 'switch ',
-              'case ', 'break;', 'continue;', 'default:', ')', ']'
-          )
-
-          cleaned = []
-          for line in raw:
-              s = line.lstrip()
-              is_bad = s.startswith(bad_prefixes)
-              if not is_bad and s and not s.startswith(c_starters):
-                  # غالباً جملة شرح مقطوعة وليست تعليمة C
-                  if re.search(r'[A-Za-z]{3,}\s+[A-Za-z]{3,}', s) and ';' not in s and '=' not in s and '(' not in s:
-                      is_bad = True
-              cleaned.append(('// ' + line) if is_bad else line)
-
-          text = '\n'.join(cleaned) + '\n'
-
-          # إصلاح تعليق GoldHEN Common.h المكسور
-          text = text.replace(
-              '#include <GoldHEN/Common.h> // orbis libkernel, goldhen (proc_info), detour',
-              '// #include <GoldHEN/Common.h> // orbis libkernel, goldhen (proc_info), detour'
-          )
-
-          # إغلاق NativeCtx لو ظهر بدون بداية struct
-          if re.search(r'^\s*\}\s*NativeCtx\s*;', text, re.M) and 'struct NativeCtx' not in text and 'typedef struct' not in text:
-              stub = (
-                  'typedef struct NativeCtx {\n'
-                  '    uint64_t *ret;\n'
-                  '    uint64_t *args;\n'
-                  '    uint32_t arg_count;\n'
-                  '    uint32_t out_count;\n'
-                  '    uint64_t scratch[8];\n'
-              )
-              text = re.sub(r'^\s*\}\s*NativeCtx\s*;', stub + '} NativeCtx;', text, count=1, flags=re.M)
-
-          # إصلاح cast ناقص قبل *)hk_tick);
-          text = re.sub(r'\*\)\s*hk_tick\s*\)\s*;', '(void (*)(void *))hk_tick);', text)
-
-          open(p, 'w', encoding='utf-8').write(text)
-
-          print("Sanitized lines:", len(cleaned))
-          for ln in (18, 332, 337, 403, 407, 431, 461, 524):
-              if 1 <= ln <= len(cleaned):
-                  lo, hi = max(1, ln - 2), min(len(cleaned), ln + 2)
-                  print(f"--- L{ln} ---")
-                  for i in range(lo, hi + 1):
-                      print(f"{i}: {cleaned[i-1]}")
-          EOF
-
-      - name: "[6/7] compile source/*.c"
+      - name: "[6/6] link + create-fself -> rdr2menu.prx"
         run: |
           set -euo pipefail
-          for c in source/*.c; do
-            o="build/$(basename "${c%.c}").o"
-            echo "CC $c"
-            clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -O2 \
-              -isysroot "$PS4_TOOLCHAIN" \
-              -isystem "$PS4_TOOLCHAIN/include" \
-              -I source "$c" -o "$o"
-          done
-
-      - name: "[7/7] link + create-fself -> rdr2menu.prx"
-        run: |
-          set -euo pipefail
-          mkdir -p dist
           ld.lld -m elf_x86_64 -pie --script "$PS4_TOOLCHAIN/link.x" -e _init --eh-frame-hdr \
             -L "$PS4_TOOLCHAIN/lib" \
-            build/rdr2menu.o build/ui.o build/features.o build/config.o \
+            build/rdr2menu.o \
             "$PS4_TOOLCHAIN/lib/crtprx.o" \
             -lSceLibcInternal -lkernel -lSceSysmodule -lGoldHEN_Hook \
             -o build/rdr2menu.elf
