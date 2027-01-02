@@ -48,7 +48,7 @@ jobs:
           fi
           rm -f source/main.c source/ui.c source/features.c source/config.c
           ls -la source
-          grep -n "Detour_DetourFunction" source/rdr2menu.c || true
+          grep -n "Detour_DetourFunction\|module_start\|plugin_load" source/rdr2menu.c | head -20
 
       - name: "[5/6] compile source/rdr2menu.c only"
         run: |
@@ -79,7 +79,7 @@ jobs:
             -isystem "$PS4_TOOLCHAIN/include" \
             -I source source/rdr2menu.c -o build/rdr2menu.o
 
-      - name: "[6/6] link + create-fself -> rdr2menu.prx"
+      - name: "[6/6] link + create-fself (cowboy-identical)"
         run: |
           set -euo pipefail
           ld.lld -m elf_x86_64 -pie --script "$PS4_TOOLCHAIN/link.x" -e _init --eh-frame-hdr \
@@ -88,10 +88,25 @@ jobs:
             "$PS4_TOOLCHAIN/lib/crtprx.o" \
             -lSceLibcInternal -lkernel -lSceSysmodule -lGoldHEN_Hook \
             -o build/rdr2menu.elf
+
+          # CRITICAL: match cowboy Makefile exactly.
+          # -out = intermediate .oelf ; --lib = final plugin name written in CWD
+          cd build
           "$PS4_TOOLCHAIN/bin/linux/create-fself" \
-            -in=build/rdr2menu.elf -out=dist/rdr2menu.prx \
+            -in=rdr2menu.elf -out=rdr2menu.oelf \
             --lib=rdr2menu.prx --paid 0x3800000000000011
+          ls -la
+          # prefer the .prx produced by --lib (same as cowboy_menu.prx in Makefile)
+          if [ -f rdr2menu.prx ]; then
+            cp -f rdr2menu.prx ../dist/rdr2menu.prx
+          else
+            # fallback if tool writes only to -out
+            cp -f rdr2menu.oelf ../dist/rdr2menu.prx
+          fi
+          cd ..
           ls -la dist
+          file dist/rdr2menu.prx || true
+          xxd -l 32 dist/rdr2menu.prx || true
 
       - uses: actions/upload-artifact@v4
         with:
