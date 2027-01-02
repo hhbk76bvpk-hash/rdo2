@@ -11,7 +11,15 @@ Settings / RDO ONLINE
 #include <stdio.h>
 #include <string.h>
 #include <GoldHEN/Common.h>
-#include "features.h"
+/* FeatureState embedded — no features.h (avoids extern g_feat / missing defs) */
+typedef struct {
+  int god, no_satchel, never_wanted, super_run, super_swim, super_jump,
+      invisible, slow_motion, unlimited_stamina, unlimited_deadeye, player_ignore;
+  int infinite_ammo, one_hit_kill, teleport_gun, rapid_fire, perfect_accuracy, explosive_bullet;
+  int horse_unlimited_stamina, horse_god, horse_invisible, horse_super_run;
+  int freeze_time;
+  int wittemore_variant;
+} FeatureState;
 /* ================== [1] offsets ================== */
 // rdr2 ps4 CUSA08519 game 1.32. ALL handler offsets below were resolved by
 // anchor-scanning
@@ -414,43 +422,34 @@ ui_toggle_open_with_r1_o();
 if (ui_is_open()) ui_tick();
 r2m_apply_all(g_base);
 }
-static int r2m_boot(void) {
+/* ---- boot + GoldHEN entry (identical pattern to official cowboy main.c) ---- */
+int32_t module_start(size_t argc, const void *args) {
+    (void)argc; (void)args;
     struct proc_info pi;
     if (sys_sdk_proc_info(&pi) != 0) return 0;
     if (strcmp(pi.titleid, GAME_TITLEID) != 0 &&
         strcmp(pi.titleid, GAME_TITLEID_US) != 0) return 0;
-    /* Version: accept 1.32 / 01.32 / any string containing 1.32 */
+    /* Accept 1.32 and 01.32 (GoldHEN string forms vary) */
+    if (strcmp(pi.version, GAME_VERSION) != 0 &&
+        strcmp(pi.version, "0" GAME_VERSION) != 0 &&
+        strcmp(pi.version, "V01.32") != 0 &&
+        strcmp(pi.version, "v01.32") != 0) {
+        /* last resort: substring */
+        if (!pi.version[0] || !strstr(pi.version, "1.32")) return 0;
+    }
     if (pi.base_address == 0) return 0;
     if (g_hooked) return 0;
+
     g_base = pi.base_address;
     ui_set_root(r2m_build_root);
     r2m_config_load();
+
     Detour_Construct(&g_detour, DetourMode_x64);
     Detour_DetourFunction(&g_detour, g_base + OFF_GET_PLAYER_PED, (void *)hk_tick);
     g_hooked = 1;
     return 0;
 }
 
-/* Match official cowboy-menu: module_start / module_stop only.
-   plugin_load kept as alias for newer GoldHEN loaders. */
-attr_public int32_t plugin_load(int32_t argc, const char *argv[]) {
-    (void)argc; (void)argv;
-    return r2m_boot();
-}
-attr_public int32_t plugin_unload(int32_t argc, const char *argv[]) {
-    (void)argc; (void)argv;
-    if (g_hooked) {
-        Detour_RestoreFunction(&g_detour);
-        Detour_Destroy(&g_detour);
-        g_hooked = 0;
-    }
-    return 0;
-}
-
-int32_t module_start(size_t argc, const void *args) {
-    (void)argc; (void)args;
-    return r2m_boot();
-}
 int32_t module_stop(size_t argc, const void *args) {
     (void)argc; (void)args;
     if (g_hooked) {
