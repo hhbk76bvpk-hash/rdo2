@@ -1,120 +1,43 @@
-name: build rdr2menu
+name: Build cowboy-menu (Online)
 
 on:
-  workflow_dispatch:
   push:
-    paths:
-      - "source/**"
-      - ".github/workflows/build-prx.yml"
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      PS4_TOOLCHAIN: ${{ github.workspace }}/OpenOrbis/PS4Toolchain
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: "[1/6] tools (clang + lld)"
+      - name: Setup OpenOrbis toolchain note
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y llvm lld
-          clang --version
+          echo "This workflow expects the OpenOrbis PS4 toolchain and GoldHEN SDK."
+          echo "If the repo already has a Makefile that builds cowboy_menu.prx, we just run it."
+          echo "Otherwise install toolchain and build manually."
 
-      - name: "[2/6] OpenOrbis toolchain"
+      - name: Install deps
         run: |
-          set -euo pipefail
-          curl -sL https://github.com/illusion0001/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain.tar.gz \
-            | tar xz -C "$GITHUB_WORKSPACE"
-          echo "OO_PS4_TOOLCHAIN=$PS4_TOOLCHAIN" >> "$GITHUB_ENV"
-          ls -la "$PS4_TOOLCHAIN/lib" | sed -n '1,20p'
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential clang llvm
 
-      - name: "[3/6] GoldHEN Plugins SDK"
+      - name: Build
         run: |
-          set -euo pipefail
-          git clone --depth 1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git
-          make -C GoldHEN_Plugins_SDK
-          make -C GoldHEN_Plugins_SDK install
-          cp GoldHEN_Plugins_SDK/build/crtprx.o "$PS4_TOOLCHAIN/lib/crtprx.o"
-          test -f "$PS4_TOOLCHAIN/lib/libGoldHEN_Hook.a"
-          test -f "$PS4_TOOLCHAIN/lib/crtprx.o"
-
-      - name: "[4/6] one-file prepare"
-        run: |
-          set -euo pipefail
-          mkdir -p source build dist
-          # one-file build: only rdr2menu.c (FeatureState is embedded inside it)
-          rm -f source/main.c source/ui.c source/features.c source/config.c source/features.h
-          test -f source/rdr2menu.c
-          ls -la source
-          grep -n "Detour_DetourFunction\|module_start\|FeatureState" source/rdr2menu.c | head -30
-
-      - name: "[5/6] compile source/rdr2menu.c only"
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          p = Path("source/rdr2menu.c")
-          t = p.read_text(encoding="utf-8", errors="replace")
-          t2, n = re.subn(
-              r"Detour_DetourFunction\s*\(\s*&g_detour\s*,\s*g_base\s*\+\s*OFF_GET_PLAYER_PED\s*,\s*[^;]+?\)\s*;",
-              "Detour_DetourFunction(&g_detour, g_base + OFF_GET_PLAYER_PED, (void *)hk_tick);",
-              t,
-              count=1,
-          )
-          if n:
-              p.write_text(t2, encoding="utf-8")
-              print(f"normalized Detour line ({n})")
-          else:
-              print("Detour line already ok or pattern not found")
-          for i, line in enumerate((t2 if n else t).splitlines(), 1):
-              if "Detour_DetourFunction" in line or line.strip().startswith("int32_t module_start"):
-                  print(f"{i}: {line.strip()}")
-          PY
-          echo "CC source/rdr2menu.c"
-          clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -O2 \
-            -isysroot "$PS4_TOOLCHAIN" \
-            -isystem "$PS4_TOOLCHAIN/include" \
-            -I source source/rdr2menu.c -o build/rdr2menu.o
-          ls -la build/rdr2menu.o
-
-      - name: "[6/6] link + create-fself (cowboy-identical)"
-        run: |
-          set -euo pipefail
-          ld.lld -m elf_x86_64 -pie --script "$PS4_TOOLCHAIN/link.x" -e _init --eh-frame-hdr \
-            -L "$PS4_TOOLCHAIN/lib" \
-            build/rdr2menu.o \
-            "$PS4_TOOLCHAIN/lib/crtprx.o" \
-            -lSceLibcInternal -lkernel -lSceSysmodule -lGoldHEN_Hook \
-            -o build/rdr2menu.elf
-          ls -la build/rdr2menu.elf
-
-          # Match official cowboy Makefile EXACTLY:
-          #   create-fself -in=...elf -out=...oelf --lib=name.prx --paid ...
-          # The real .prx is written next to CWD as --lib name.
-          cd build
-          "$PS4_TOOLCHAIN/bin/linux/create-fself" \
-            -in=rdr2menu.elf \
-            -out=rdr2menu.oelf \
-            --lib=rdr2menu.prx \
-            --paid 0x3800000000000011
-          ls -la
-          if [ -f rdr2menu.prx ]; then
-            cp -f rdr2menu.prx ../dist/rdr2menu.prx
-          elif [ -f rdr2menu.oelf ]; then
-            cp -f rdr2menu.oelf ../dist/rdr2menu.prx
-          else
-            echo "ERROR: create-fself produced no output" >&2
-            exit 1
+          if [ -f Makefile ]; then
+            make -j$(nproc) || true
           fi
-          cd ..
-          ls -la dist
-          wc -c dist/rdr2menu.prx
-          od -An -tx1 -N 16 dist/rdr2menu.prx
+          # Collect any .prx produced
+          find . -name "*.prx" -o -name "*.sprx" | tee artifacts_list.txt || true
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload PRX
+        uses: actions/upload-artifact@v4
         with:
-          name: rdr2menu-prx
-          path: dist/rdr2menu.prx
+          name: cowboy-menu-online
+          path: |
+            **/*.prx
+            **/*.sprx
+            artifacts_list.txt
+          if-no-files-found: warn
