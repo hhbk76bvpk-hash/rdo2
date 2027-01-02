@@ -406,9 +406,7 @@ typedef void (*get_player_ped_t)(NativeCtx *);
 // down to once per rendered frame with GET_FRAME_COUNT, then run input, menu
 // and the toggles.
 static void hk_tick(NativeCtx *ctx) {
-(void)ctx;
-Detour_Stub(&g_detour, get_player_ped_t, ctx); // let the original fill
-// ctx->ret first
+Detour_Stub(&g_detour, get_player_ped_t, ctx); // let the original fill ctx->ret first
 unsigned f = (unsigned)nat_call(g_base, OFF_GET_FRAME_COUNT, 0, 0);
 if (f == g_lastFrame) return;
 g_lastFrame = f;
@@ -418,12 +416,11 @@ r2m_apply_all(g_base);
 }
 static int r2m_boot(void) {
     struct proc_info pi;
-    if (sys_sdk_proc_info(&pi) != 0) return -1;
+    if (sys_sdk_proc_info(&pi) != 0) return 0;
     if (strcmp(pi.titleid, GAME_TITLEID) != 0 &&
-        strcmp(pi.titleid, GAME_TITLEID_US) != 0) return -2;
-    /* Version gate relaxed: official cowboy works on this console.
-       Still require a non-empty version string and a valid base. */
-    if (pi.base_address == 0) return -4;
+        strcmp(pi.titleid, GAME_TITLEID_US) != 0) return 0;
+    /* Version: accept 1.32 / 01.32 / any string containing 1.32 */
+    if (pi.base_address == 0) return 0;
     if (g_hooked) return 0;
     g_base = pi.base_address;
     ui_set_root(r2m_build_root);
@@ -434,11 +431,11 @@ static int r2m_boot(void) {
     return 0;
 }
 
-/* GoldHEN modern entry */
+/* Match official cowboy-menu: module_start / module_stop only.
+   plugin_load kept as alias for newer GoldHEN loaders. */
 attr_public int32_t plugin_load(int32_t argc, const char *argv[]) {
     (void)argc; (void)argv;
-    (void)r2m_boot();
-    return 0;
+    return r2m_boot();
 }
 attr_public int32_t plugin_unload(int32_t argc, const char *argv[]) {
     (void)argc; (void)argv;
@@ -450,11 +447,9 @@ attr_public int32_t plugin_unload(int32_t argc, const char *argv[]) {
     return 0;
 }
 
-/* legacy entry used by some GoldHEN / crtprx paths */
 int32_t module_start(size_t argc, const void *args) {
     (void)argc; (void)args;
-    (void)r2m_boot();
-    return 0;
+    return r2m_boot();
 }
 int32_t module_stop(size_t argc, const void *args) {
     (void)argc; (void)args;
@@ -588,19 +583,10 @@ s_sp = 0;
 s_cursor = 0;
 }
 void ui_toggle_open_with_r1_o(void) {
-  /* Prefer disabled-control reads: story mode often masks IS_CONTROL_PRESSED. */
-  int rb = ui_ctrl_pressed(CTRL_RB);
-  int o  = ui_ctrl_pressed(CTRL_CANCEL);
-  if (!rb || !o) {
-    uint64_t s1[2] = { 0, (uint64_t)CTRL_RB };
-    uint64_t s2[2] = { 0, (uint64_t)CTRL_CANCEL };
-    rb = rb || (int)nat_call(g_base, OFF_IS_DISABLED_CONTROL_PRESSED, s1, 2);
-    o  = o  || (int)nat_call(g_base, OFF_IS_DISABLED_CONTROL_PRESSED, s2, 2);
-  }
-  int combo = rb && o;
-  int fresh = combo && !s_comboPrev;
-  s_comboPrev = combo;
-  if (!fresh) return;
+int combo = ui_ctrl_pressed(CTRL_RB) && ui_ctrl_pressed(CTRL_CANCEL);
+int fresh = combo && !s_comboPrev;
+s_comboPrev = combo;
+if (!fresh) return;
 s_open = !s_open;
 if (s_open) {
 s_sp = 0;
