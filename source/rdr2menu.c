@@ -15,9 +15,9 @@ Settings / RDO ONLINE
 // rdr2 ps4 CUSA08519 game 1.32. ALL handler offsets below were resolved by
 // anchor-scanning
 // bin/eboot.bin for each native's 64-bit hash (mov rcx,<hash> ; lea rdx,
-[rip+disp]). generated,
+// [rip+disp]). generated,
 // do not hand-edit; re-run the scan if the eboot changes. vaddr = file offset
-- 0x4000.
+// - 0x4000.
 #define GAME_TITLEID "CUSA08519"
 #define GAME_TITLEID_US "CUSA03041"
 #define GAME_VERSION "1.32"
@@ -35,289 +35,288 @@ Settings / RDO ONLINE
 #define PRF_INFINITE_STAMINA 6
 // native handler offsets (add running eboot base at call time)
 #define OFF_SET_ATTRIBUTE_BASE_RANK 0x1d5d980ULL //
-0x5DA12E025D47D4E5 SET_ATTRIBUTE_BASE_RANK
+// 0x5DA12E025D47D4E5 SET_ATTRIBUTE_BASE_RANK
 #define OFF__SET_ATTRIBUTE_CORE_VALUE 0x1d5e630ULL //
-0xC6258F41D86676E0 _SET_ATTRIBUTE_CORE_VALUE
+// 0xC6258F41D86676E0 _SET_ATTRIBUTE_CORE_VALUE
 #define OFF__GET_ATTRIBUTE_CORE_VALUE 0x1d5e700ULL //
-0x36731AC041289BB1 _GET_ATTRIBUTE_CORE_VALUE
+// 0x36731AC041289BB1 _GET_ATTRIBUTE_CORE_VALUE
 #define OFF__ENABLE_ATTRIBUTE_CORE_OVERPOWER 0x1d5e960ULL //
-0x4AF5A4C7B9157D14 _ENABLE_ATTRIBUTE_CORE_OVERPOWER
+// 0x4AF5A4C7B9157D14 _ENABLE_ATTRIBUTE_CORE_OVERPOWER
 #define OFF_PLAY_SOUND_FRONTEND 0x1d860a0ULL //
-0x67C540AA08E4A6F5 PLAY_SOUND_FRONTEND
-#define OFF_DOES_ENTITY_EXIST 0x1e5a450ULL //
-0xd42bd6eb2e0f1677
+// 0x67C540AA08E4A6F5 PLAY_SOUND_FRONTEND
+#define OFF_DOES_ENTITY_EXIST 0x1e5a450ULL // 0xd42bd6eb2e0f1677
 #define OFF_GET_ENTITY_COORDS 0x1e5b2e0ULL //
-0xA86D5F069399F44D GET_ENTITY_COORDS
+// 0xA86D5F069399F44D GET_ENTITY_COORDS
 #define OFF_GET_ENTITY_MAX_HEALTH 0x1e5baa0ULL //
-0x15D757606D170C3C GET_ENTITY_MAX_HEALTH
+// 0x15D757606D170C3C GET_ENTITY_MAX_HEALTH
 #define OFF_SET_ENTITY_MAX_HEALTH 0x1e5bbc0ULL //
-0x166E7CF68597D8B5 SET_ENTITY_MAX_HEALTH
+// 0x166E7CF68597D8B5 SET_ENTITY_MAX_HEALTH
 #define OFF_SET_ENTITY_CAN_BE_DAMAGED 0x1e63140ULL //
-0x0D06D522B90E861F SET_ENTITY_CAN_BE_DAMAGED
+// 0x0D06D522B90E861F SET_ENTITY_CAN_BE_DAMAGED
 #define OFF_SET_ENTITY_COORDS 0x1e63470ULL //
-0x06843DA7060A026B SET_ENTITY_COORDS
+// 0x06843DA7060A026B SET_ENTITY_COORDS
 #define OFF_SET_ENTITY_HEALTH 0x1e635d0ULL //
-0xAC2767ED8BDFAB15 SET_ENTITY_HEALTH
+// 0xAC2767ED8BDFAB15 SET_ENTITY_HEALTH
 #define OFF_SET_ENTITY_INVINCIBLE 0x1e635f0ULL //
-0xA5C38736C426FCB8 SET_ENTITY_INVINCIBLE
+// 0xA5C38736C426FCB8 SET_ENTITY_INVINCIBLE
 #define OFF_SET_ENTITY_PROOFS 0x1e63e90ULL //
-0xFAEE099C6F890BB8 SET_ENTITY_PROOFS
+// 0xFAEE099C6F890BB8 SET_ENTITY_PROOFS
 #define OFF_SET_ENTITY_VISIBLE 0x1e640f0ULL //
-0x1794B4FCC84D812F SET_ENTITY_VISIBLE
+// 0x1794B4FCC84D812F SET_ENTITY_VISIBLE
 #define OFF_SET_ENTITY_ALPHA 0x1e645c0ULL //
-0x0DF7692B1D9E7BA7 SET_ENTITY_ALPHA
+// 0x0DF7692B1D9E7BA7 SET_ENTITY_ALPHA
 #define OFF_RESET_ENTITY_ALPHA 0x1e64770ULL //
-0x744B9EF44779D9AB RESET_ENTITY_ALPHA
+// 0x744B9EF44779D9AB RESET_ENTITY_ALPHA
 #define OFF_ADD_OWNED_EXPLOSION 0x1e78f20ULL //
-0xD84A917A64D4D016 ADD_OWNED_EXPLOSION
+// 0xD84A917A64D4D016 ADD_OWNED_EXPLOSION
 #define OFF_DRAW_RECT 0x1ebbd40ULL //
-0x405224591DF02025 DRAW_RECT
+// 0x405224591DF02025 DRAW_RECT
 #define OFF_SET_WANTED_SCORE 0x1f2dd80ULL //
-0xA80FF73F772ACF6A SET_WANTED_SCORE
+// 0xA80FF73F772ACF6A SET_WANTED_SCORE
 #define OFF_CLEAR_WANTED_SCORE 0x1f2dec0ULL //
-0x062B4A4A3396351D CLEAR_WANTED_SCORE
+// 0x062B4A4A3396351D CLEAR_WANTED_SCORE
 #define OFF__SET_LAW_DISABLED 0x1f2e220ULL //
-0x8DE82BC774F3B862 _SET_LAW_DISABLED
+// 0x8DE82BC774F3B862 _SET_LAW_DISABLED
 #define OFF_CLEAR_PLAYER_PAST_CRIMES 0x1f30d00ULL //
-0xBCC6DC59E32A2BDC CLEAR_PLAYER_PAST_CRIMES
+// 0xBCC6DC59E32A2BDC CLEAR_PLAYER_PAST_CRIMES
 #define OFF_VAR_STRING 0x1f5c2d0ULL //
-0xFA925AC00EB830B9 VAR_STRING
+// 0xFA925AC00EB830B9 VAR_STRING
 #define OFF_SET_TIME_SCALE 0x1f7e6d0ULL //
-0x9682AF6050854856 SET_TIME_SCALE
+// 0x9682AF6050854856 SET_TIME_SCALE
 #define OFF_GET_FRAME_COUNT 0x1f7f9a0ULL //
-0x77DFA958FCF100C1 GET_FRAME_COUNT
+// 0x77DFA958FCF100C1 GET_FRAME_COUNT
 #define OFF_SET_SUPER_JUMP_THIS_FRAME 0x1f83e30ULL //
-0xB3E9BE963F10C445 SET_SUPER_JUMP_THIS_FRAME
+// 0xB3E9BE963F10C445 SET_SUPER_JUMP_THIS_FRAME
 #define OFF_IS_CONTROL_PRESSED 0x2040610ULL //
-0xF3A21BCD95725A4A IS_CONTROL_PRESSED
+// 0xF3A21BCD95725A4A IS_CONTROL_PRESSED
 #define OFF_IS_DISABLED_CONTROL_PRESSED 0x2040a20ULL //
-0xE2587F8CBBD87B1D IS_DISABLED_CONTROL_PRESSED
+// 0xE2587F8CBBD87B1D IS_DISABLED_CONTROL_PRESSED
 #define OFF_IS_DISABLED_CONTROL_JUST_PRESSED 0x2040a50ULL //
-0x91AEF906BCA88877 IS_DISABLED_CONTROL_JUST_PRESSED
+// 0x91AEF906BCA88877 IS_DISABLED_CONTROL_JUST_PRESSED
 #define OFF_SET_INPUT_EXCLUSIVE 0x20416b0ULL //
-0xEDE476E5EE29EDB1 SET_INPUT_EXCLUSIVE
+// 0xEDE476E5EE29EDB1 SET_INPUT_EXCLUSIVE
 #define OFF_DISABLE_CONTROL_ACTION 0x20418a0ULL //
-0xFE99B66D079CF6BC DISABLE_CONTROL_ACTION
+// 0xFE99B66D079CF6BC DISABLE_CONTROL_ACTION
 #define OFF_SET_PED_ACCURACY 0x21127e0ULL //
-0x7AEFB85C1D49DEB6 SET_PED_ACCURACY
+// 0x7AEFB85C1D49DEB6 SET_PED_ACCURACY
 #define OFF__SET_PED_DAMAGE_CLEANLINESS 0x2117570ULL //
-0x7528720101A807A5 _SET_PED_DAMAGE_CLEANLINESS
+// 0x7528720101A807A5 _SET_PED_DAMAGE_CLEANLINESS
 #define OFF_CLEAR_PED_BLOOD_DAMAGE 0x212c970ULL //
-0x8FE22675A5A45817 CLEAR_PED_BLOOD_DAMAGE
+// 0x8FE22675A5A45817 CLEAR_PED_BLOOD_DAMAGE
 #define OFF_CLEAR_PED_BLOOD_DAMAGE_BY_ZONE 0x212ca00ULL //
-0x56E3B78C5408D9F4 CLEAR_PED_BLOOD_DAMAGE_BY_ZONE
+// 0x56E3B78C5408D9F4 CLEAR_PED_BLOOD_DAMAGE_BY_ZONE
 #define OFF__CLEAR_PED_BLOOD_DAMAGE_FACIAL 0x212cd10ULL //
-0x7F5D88333EE8A86F _CLEAR_PED_BLOOD_DAMAGE_FACIAL
+// 0x7F5D88333EE8A86F _CLEAR_PED_BLOOD_DAMAGE_FACIAL
 #define OFF_CLEAR_PED_WETNESS 0x212d3b0ULL //
-0x9C720776DAA43E7E CLEAR_PED_WETNESS
+// 0x9C720776DAA43E7E CLEAR_PED_WETNESS
 #define OFF_CLEAR_PED_ENV_DIRT 0x212dba0ULL //
-0x6585D955A68452A5 CLEAR_PED_ENV_DIRT
+// 0x6585D955A68452A5 CLEAR_PED_ENV_DIRT
 #define OFF_CLEAR_PED_DAMAGE_DECAL_BY_ZONE 0x212cb40ULL //
-0x523C79AEEFCC4A2A CLEAR_PED_DAMAGE_DECAL_BY_ZONE
+// 0x523C79AEEFCC4A2A CLEAR_PED_DAMAGE_DECAL_BY_ZONE
 #define OFF__SET_PED_DIRT_CLEANED 0x2139ef0ULL //
-0xE3144B932DFDFF65 _SET_PED_DIRT_CLEANED
+// 0xE3144B932DFDFF65 _SET_PED_DIRT_CLEANED
 #define OFF_IS_PED_ON_MOUNT 0x2114860ULL //
-0x460BC76A0E10655E IS_PED_ON_MOUNT
+// 0x460BC76A0E10655E IS_PED_ON_MOUNT
 #define OFF_IS_PED_FULLY_ON_MOUNT 0x2114960ULL //
-0x95CBC65780DE7EB1 IS_PED_FULLY_ON_MOUNT
+// 0x95CBC65780DE7EB1 IS_PED_FULLY_ON_MOUNT
 #define OFF_GET_MOUNT 0x2114a20ULL //
-0xE7E11B8DCBED1058 GET_MOUNT
+// 0xE7E11B8DCBED1058 GET_MOUNT
 #define OFF__GET_LAST_MOUNT 0x2114c50ULL //
-0x4C8B59171957BCF7 _GET_LAST_MOUNT
+// 0x4C8B59171957BCF7 _GET_LAST_MOUNT
 #define OFF__SET_MOUNT_BONDING_LEVEL 0x2115e40ULL //
-0xA69899995997A63B _SET_MOUNT_BONDING_LEVEL
+// 0xA69899995997A63B _SET_MOUNT_BONDING_LEVEL
 #define OFF_SET_PED_FIRING_PATTERN 0x211fd60ULL //
-0x9AC577F5A12AD8A9 SET_PED_FIRING_PATTERN
+// 0x9AC577F5A12AD8A9 SET_PED_FIRING_PATTERN
 #define OFF_SET_PED_SHOOT_RATE 0x2120150ULL //
-0x614DA022990752DC SET_PED_SHOOT_RATE
+// 0x614DA022990752DC SET_PED_SHOOT_RATE
 #define OFF_APPLY_DAMAGE_TO_PED 0x2122e70ULL //
-0x697157CED63F18D4 APPLY_DAMAGE_TO_PED
+// 0x697157CED63F18D4 APPLY_DAMAGE_TO_PED
 #define OFF_SET_PED_RESET_FLAG 0x2131fb0ULL //
-0xc1e8a365bf3b29f2
+// 0xc1e8a365bf3b29f2
 #define OFF_SET_PED_MOVE_RATE_OVERRIDE 0x213bbe0ULL //
-0x085BF80FA50A39D1 SET_PED_MOVE_RATE_OVERRIDE
+// 0x085BF80FA50A39D1 SET_PED_MOVE_RATE_OVERRIDE
 #define OFF__IS_META_PED_USING_COMPONENT 0x21455e0ULL //
-0xFB4891BD7578CDC1 _IS_META_PED_USING_COMPONENT
+// 0xFB4891BD7578CDC1 _IS_META_PED_USING_COMPONENT
 #define OFF__SET_META_PED_TAG 0x2145940ULL //
-0xBC6DF00D7A4A6819 _SET_META_PED_TAG
+// 0xBC6DF00D7A4A6819 _SET_META_PED_TAG
 #define OFF_REMOVE_TAG_FROM_META_PED 0x2145a60ULL //
-0xD710A5007C2AC539 REMOVE_TAG_FROM_META_PED
+// 0xD710A5007C2AC539 REMOVE_TAG_FROM_META_PED
 #define OFF__UPDATE_PED_VARIATION 0x2146070ULL //
-0xCC8CA3E88256E58F _UPDATE_PED_VARIATION
+// 0xCC8CA3E88256E58F _UPDATE_PED_VARIATION
 #define OFF__GET_PED_MAX_STAMINA 0x2149880ULL //
-0xCB42AFE2B613EE55 _GET_PED_MAX_STAMINA
+// 0xCB42AFE2B613EE55 _GET_PED_MAX_STAMINA
 #define OFF__APPLY_SHOP_ITEM_TO_PED 0x214d570ULL //
-0xD3A7B003ED343FD9 _APPLY_SHOP_ITEM_TO_PED
+// 0xD3A7B003ED343FD9 _APPLY_SHOP_ITEM_TO_PED
 #define OFF__REMOVE_SHOP_ITEM_FROM_PED 0x214d6a0ULL //
-0x0D7FFA1B2F69ED82 _REMOVE_SHOP_ITEM_FROM_PED
+// 0x0D7FFA1B2F69ED82 _REMOVE_SHOP_ITEM_FROM_PED
 #define OFF_REMOVE_SHOP_ITEM_FROM_PED_BY_CATEGORY 0x214d830ULL //
-0xDF631E4BCE1B1FC4 REMOVE_SHOP_ITEM_FROM_PED_BY_CATEGORY
+// 0xDF631E4BCE1B1FC4 REMOVE_SHOP_ITEM_FROM_PED_BY_CATEGORY
 #define OFF__SET_ACTIVE_META_PED_COMPONENTS_UPDATED 0x214e040ULL //
-0xAAB86462966168CE _SET_ACTIVE_META_PED_COMPONENTS_UPDATED
+// 0xAAB86462966168CE _SET_ACTIVE_META_PED_COMPONENTS_UPDATED
 #define OFF__REFRESH_META_PED_SHOP_ITEMS 0x214e240ULL //
-0x59BD177A1A48600A _REFRESH_META_PED_SHOP_ITEMS
+// 0x59BD177A1A48600A _REFRESH_META_PED_SHOP_ITEMS
 #define OFF_GET_PLAYER_PED 0x21b9140ULL //
-0x275F255ED201B937 GET_PLAYER_PED
+// 0x275F255ED201B937 GET_PLAYER_PED
 #define OFF_CLEAR_PLAYER_WANTED_LEVEL 0x21b9740ULL //
-0x4E4B996C928C7AA6 CLEAR_PLAYER_WANTED_LEVEL
+// 0x4E4B996C928C7AA6 CLEAR_PLAYER_WANTED_LEVEL
 #define OFF_SET_MAX_WANTED_LEVEL 0x21b98c0ULL //
-0x28A4BD2CEE236E19 SET_MAX_WANTED_LEVEL
+// 0x28A4BD2CEE236E19 SET_MAX_WANTED_LEVEL
 #define OFF_SET_EVERYONE_IGNORE_PLAYER 0x21b9be0ULL //
-0x34630A768925B852 SET_EVERYONE_IGNORE_PLAYER
+// 0x34630A768925B852 SET_EVERYONE_IGNORE_PLAYER
 #define OFF__SET_DISABLE_PLAYER_WANTED_LEVEL 0x21ba730ULL //
-0x8674D138391FFB1B _SET_DISABLE_PLAYER_WANTED_LEVEL
+// 0x8674D138391FFB1B _SET_DISABLE_PLAYER_WANTED_LEVEL
 #define OFF_RESTORE_PLAYER_STAMINA 0x21bbfd0ULL //
-0xC41F4B6E23FE6A4A RESTORE_PLAYER_STAMINA
+// 0xC41F4B6E23FE6A4A RESTORE_PLAYER_STAMINA
 #define OFF_PLAYER_ID 0x21bdaa0ULL //
-0x217E9DC48139933D PLAYER_ID
+// 0x217E9DC48139933D PLAYER_ID
 #define OFF_PLAYER_PED_ID 0x21bdac0ULL //
-0x096275889B8E0EE0 PLAYER_PED_ID
+// 0x096275889B8E0EE0 PLAYER_PED_ID
 #define OFF_SET_PLAYER_INVINCIBLE 0x21be1c0ULL //
-0xFEBEEBC9CBDF4B12 SET_PLAYER_INVINCIBLE
+// 0xFEBEEBC9CBDF4B12 SET_PLAYER_INVINCIBLE
 #define OFF_GET_PLAYER_INVINCIBLE 0x21be1e0ULL //
-0x0CBBCB2CCFA7DC4E GET_PLAYER_INVINCIBLE
+// 0x0CBBCB2CCFA7DC4E GET_PLAYER_INVINCIBLE
 #define OFF_SET_SWIM_MULTIPLIER_FOR_PLAYER 0x21bf1d0ULL //
-0xBFCEABDE34DA5085 SET_SWIM_MULTIPLIER_FOR_PLAYER
+// 0xBFCEABDE34DA5085 SET_SWIM_MULTIPLIER_FOR_PLAYER
 #define OFF__SPECIAL_ABILITY_RESTORE_BY_AMOUNT 0x21bfc50ULL //
-0x51345AE20F22C261 _SPECIAL_ABILITY_RESTORE_BY_AMOUNT
+// 0x51345AE20F22C261 _SPECIAL_ABILITY_RESTORE_BY_AMOUNT
 #define OFF__SPECIAL_ABILITY_RESTORE_OUTER_RING 0x21bff10ULL //
-0x2498035289B5688F _SPECIAL_ABILITY_RESTORE_OUTER_RING
+// 0x2498035289B5688F _SPECIAL_ABILITY_RESTORE_OUTER_RING
 #define OFF__GET_PLAYER_DEAD_EYE 0x21c10f0ULL //
-0xA81D24AE0AF99A5E _GET_PLAYER_DEAD_EYE
+// 0xA81D24AE0AF99A5E _GET_PLAYER_DEAD_EYE
 #define OFF__GET_PLAYER_MAX_DEAD_EYE 0x21c13c0ULL //
-0x592F58BC4D2A2CF3 _GET_PLAYER_MAX_DEAD_EYE
+// 0x592F58BC4D2A2CF3 _GET_PLAYER_MAX_DEAD_EYE
 #define OFF__MODIFY_INFINITE_TRAIL_VISION 0x21bfa20ULL //
-0x28A13BF6B05C3D83 _MODIFY_INFINITE_TRAIL_VISION
+// 0x28A13BF6B05C3D83 _MODIFY_INFINITE_TRAIL_VISION
 #define OFF_SET_PLAYER_STAMINA_RECHARGE_MULTIPLIER 0x21c2270ULL //
-0xFECA17CF3343694B SET_PLAYER_STAMINA_RECHARGE_MULTIPLIER
+// 0xFECA17CF3343694B SET_PLAYER_STAMINA_RECHARGE_MULTIPLIER
 #define OFF__SET_PLAYER_STAMINA_SPRINT_DEPLETION_MULTIPLIER 0x21c23f0ULL //
-0xBBADFB5E5E5766FB _SET_PLAYER_STAMINA_SPRINT_DEPLETION_MULTIPLIER
+// 0xBBADFB5E5E5766FB _SET_PLAYER_STAMINA_SPRINT_DEPLETION_MULTIPLIER
 #define OFF__SET_PED_AS_SADDLE_HORSE_FOR_PLAYER 0x21c2650ULL //
-0xD2CB0FB0FDCB473D _SET_PED_AS_SADDLE_HORSE_FOR_PLAYER
+// 0xD2CB0FB0FDCB473D _SET_PED_AS_SADDLE_HORSE_FOR_PLAYER
 #define OFF__GET_SADDLE_HORSE_FOR_PLAYER 0x21c2660ULL //
-0xB48050D326E9A2F3 _GET_SADDLE_HORSE_FOR_PLAYER
+// 0xB48050D326E9A2F3 _GET_SADDLE_HORSE_FOR_PLAYER
 #define OFF_BOOST_PLAYER_HORSE_SPEED_FOR_TIME 0x21c2b30ULL //
-0x09C28F828EE674FA BOOST_PLAYER_HORSE_SPEED_FOR_TIME
+// 0x09C28F828EE674FA BOOST_PLAYER_HORSE_SPEED_FOR_TIME
 #define OFF_SET_PLAYER_WEAPON_DAMAGE_MODIFIER 0x21c2c60ULL //
-0x94D529F7B73D7A85 SET_PLAYER_WEAPON_DAMAGE_MODIFIER
+// 0x94D529F7B73D7A85 SET_PLAYER_WEAPON_DAMAGE_MODIFIER
 #define OFF__SET_PLAYER_EXPLOSIVE_WEAPON_DAMAGE_MODIFIER 0x21c2f90ULL //
-0x2D3ACE3DE0A2B622 _SET_PLAYER_EXPLOSIVE_WEAPON_DAMAGE_MODIFIER
+// 0x2D3ACE3DE0A2B622 _SET_PLAYER_EXPLOSIVE_WEAPON_DAMAGE_MODIFIER
 #define OFF_SET_PLAYER_WEAPON_TYPE_DAMAGE_MODIFIER 0x21c3880ULL //
-0xD04AD186CE8BB129 SET_PLAYER_WEAPON_TYPE_DAMAGE_MODIFIER
+// 0xD04AD186CE8BB129 SET_PLAYER_WEAPON_TYPE_DAMAGE_MODIFIER
 #define OFF__SET_PLAYER_WEAPON_GROUP_AS_INSTANT_KILL 0x21c3c70ULL //
-0x59F0AFF3E0A1B019 _SET_PLAYER_WEAPON_GROUP_AS_INSTANT_KILL
+// 0x59F0AFF3E0A1B019 _SET_PLAYER_WEAPON_GROUP_AS_INSTANT_KILL
 #define OFF__SET_PLAYER_TOTAL_ACCURACY_MODIFIER 0x21c3f20ULL //
-0x967FF5BC0CFE6D26 _SET_PLAYER_TOTAL_ACCURACY_MODIFIER
+// 0x967FF5BC0CFE6D26 _SET_PLAYER_TOTAL_ACCURACY_MODIFIER
 #define OFF_START_SHAPE_TEST_LOS_PROBE 0x2201190ULL //
-0x7EE9F5D83DD4F90E START_SHAPE_TEST_LOS_PROBE
+// 0x7EE9F5D83DD4F90E START_SHAPE_TEST_LOS_PROBE
 #define OFF_GET_SHAPE_TEST_RESULT 0x2201420ULL //
-0xEDE8AC7C5108FB1D GET_SHAPE_TEST_RESULT
+// 0xEDE8AC7C5108FB1D GET_SHAPE_TEST_RESULT
 #define OFF__BG_DISPLAY_TEXT 0x2313aa0ULL //
-0x16794E044C9EFB58 _BG_DISPLAY_TEXT
+// 0x16794E044C9EFB58 _BG_DISPLAY_TEXT
 #define OFF__UILOG_SET_CACHED_OBJECTIVE 0x2321a40ULL //
-0xFA233F8FE190514C _UILOG_SET_CACHED_OBJECTIVE
+// 0xFA233F8FE190514C _UILOG_SET_CACHED_OBJECTIVE
 #define OFF__ADD_AMMO_TO_PED_BY_TYPE 0x23f46c0ULL //
-0x106A811C6D3035F3 _ADD_AMMO_TO_PED_BY_TYPE
+// 0x106A811C6D3035F3 _ADD_AMMO_TO_PED_BY_TYPE
 #define OFF_SET_PED_AMMO 0x23f4a30ULL //
-0x14E56BC5B5DB6A19 SET_PED_AMMO
+// 0x14E56BC5B5DB6A19 SET_PED_AMMO
 #define OFF_SET_PED_INFINITE_AMMO 0x23f4f30ULL //
-0x3EDCB0505123623B SET_PED_INFINITE_AMMO
+// 0x3EDCB0505123623B SET_PED_INFINITE_AMMO
 #define OFF__SET_PED_INFINITE_AMMO_CLIP 0x23f4f50ULL //
-0xFBAA1E06B6BCA741 _SET_PED_INFINITE_AMMO_CLIP
+// 0xFBAA1E06B6BCA741 _SET_PED_INFINITE_AMMO_CLIP
 #define OFF_SET_PED_AMMO_BY_TYPE 0x23f54b0ULL //
-0x5FD1E1F011E76D7E SET_PED_AMMO_BY_TYPE
+// 0x5FD1E1F011E76D7E SET_PED_AMMO_BY_TYPE
 #define OFF_GET_PED_AMMO_TYPE_FROM_WEAPON 0x23f5630ULL //
-0x7FEAD38B326B9F74 GET_PED_AMMO_TYPE_FROM_WEAPON
+// 0x7FEAD38B326B9F74 GET_PED_AMMO_TYPE_FROM_WEAPON
 #define OFF_GIVE_WEAPON_TO_PED 0x23f5990ULL //
-0x5E3BDDBCB83F3D84 GIVE_WEAPON_TO_PED
+// 0x5E3BDDBCB83F3D84 GIVE_WEAPON_TO_PED
 #define OFF_SET_CURRENT_PED_WEAPON 0x23f5d50ULL //
-0xADF692B254977C0C SET_CURRENT_PED_WEAPON
+// 0xADF692B254977C0C SET_CURRENT_PED_WEAPON
 #define OFF_GET_CURRENT_PED_WEAPON 0x23f6170ULL //
-0x3A87E44BB9A01D54 GET_CURRENT_PED_WEAPON
+// 0x3A87E44BB9A01D54 GET_CURRENT_PED_WEAPON
 #define OFF_GET_BEST_PED_WEAPON 0x23f66d0ULL //
-0x8483E98E8B888AE2 GET_BEST_PED_WEAPON
+// 0x8483E98E8B888AE2 GET_BEST_PED_WEAPON
 #define OFF__GET_BEST_PED_WEAPON_IN_GROUP 0x23f6be0ULL //
-0x9F67929D98E7C6E8 _GET_BEST_PED_WEAPON_IN_GROUP
+// 0x9F67929D98E7C6E8 _GET_BEST_PED_WEAPON_IN_GROUP
 #define OFF_GIVE_DELAYED_WEAPON_TO_PED 0x23f7b30ULL //
-0xB282DC6EBD803C75 GIVE_DELAYED_WEAPON_TO_PED
+// 0xB282DC6EBD803C75 GIVE_DELAYED_WEAPON_TO_PED
 #define OFF_REMOVE_ALL_PED_WEAPONS 0x23f7b50ULL //
-0xF25DF915FA38C5F3 REMOVE_ALL_PED_WEAPONS
+// 0xF25DF915FA38C5F3 REMOVE_ALL_PED_WEAPONS
 #define OFF_REMOVE_WEAPON_FROM_PED 0x23f7b70ULL //
-0x4899CB088EDF59B8 REMOVE_WEAPON_FROM_PED
+// 0x4899CB088EDF59B8 REMOVE_WEAPON_FROM_PED
 #define OFF_GET_PED_LAST_WEAPON_IMPACT_COORD 0x23f8460ULL //
-0x6C4D0409BA1A2BC2 GET_PED_LAST_WEAPON_IMPACT_COORD
+// 0x6C4D0409BA1A2BC2 GET_PED_LAST_WEAPON_IMPACT_COORD
 #define OFF__ATTACH_WEAPON_TO_HORSE_HOLSTER 0x23f9c50ULL //
-0x14FF0C2545527F9B _ATTACH_WEAPON_TO_HORSE_HOLSTER
+// 0x14FF0C2545527F9B _ATTACH_WEAPON_TO_HORSE_HOLSTER
 #define OFF__DELETE_WEAPON_OBJECTS_ON_HORSE 0x23f9c70ULL //
-0xD4C6E24D955FF061 _DELETE_WEAPON_OBJECTS_ON_HORSE
+// 0xD4C6E24D955FF061 _DELETE_WEAPON_OBJECTS_ON_HORSE
 #define OFF__GET_WEAPON_FROM_HORSE_HOLSTER 0x23f9c80ULL //
-0xAFFD0CCF31F469B8 _GET_WEAPON_FROM_HORSE_HOLSTER
+// 0xAFFD0CCF31F469B8 _GET_WEAPON_FROM_HORSE_HOLSTER
 #define OFF__GIVE_WEAPON_COMPONENT_TO_ENTITY 0x23fa620ULL //
-0x74C9090FDD1BB48E _GIVE_WEAPON_COMPONENT_TO_ENTITY
+// 0x74C9090FDD1BB48E _GIVE_WEAPON_COMPONENT_TO_ENTITY
 #define OFF_GET_ALLOW_DUAL_WIELD 0x23fbb70ULL //
-0x918990BD9CE08582 GET_ALLOW_DUAL_WIELD
+// 0x918990BD9CE08582 GET_ALLOW_DUAL_WIELD
 #define OFF__SET_ALLOW_DUAL_WIELD 0x23fbc80ULL //
-0x83B8D50EB9446BBA _SET_ALLOW_DUAL_WIELD
+// 0x83B8D50EB9446BBA _SET_ALLOW_DUAL_WIELD
 #define OFF__ENABLE_AMMO_TYPE_FOR_PED_WEAPON 0x23fd550ULL //
-0x23FB9FACA28779C1 _ENABLE_AMMO_TYPE_FOR_PED_WEAPON
+// 0x23FB9FACA28779C1 _ENABLE_AMMO_TYPE_FOR_PED_WEAPON
 #define OFF__ENABLE_ALL_SPECIAL_AMMO_FOR_PED 0x23fd730ULL //
-0x404514D231DB27A0 _ENABLE_ALL_SPECIAL_AMMO_FOR_PED
+// 0x404514D231DB27A0 _ENABLE_ALL_SPECIAL_AMMO_FOR_PED
 // super run natives (player + horse), resolved by anchor scan like the rest
 #define OFF_APPLY_FORCE_TO_ENTITY 0x1e620b0ULL // 0xF15E8F5D333F09C4
-APPLY_FORCE_TO_ENTITY
+// APPLY_FORCE_TO_ENTITY
 #define OFF_IS_PED_RUNNING 0x22f2430ULL // 0xC5286FFC176F28A2
-IS_PED_RUNNING
+// IS_PED_RUNNING
 #define OFF_IS_PED_SPRINTING 0x22f2560ULL // 0x57E457CD2C0FC168
-IS_PED_SPRINTING
+// IS_PED_SPRINTING
 #define OFF_IS_PED_RAGDOLL 0x2129130ULL // 0x47E4E977581C5B55
-IS_PED_RAGDOLL
+// IS_PED_RAGDOLL
 // horse stamina BAR fill (gallop drains the bar, not the core)
 #define OFF__GET_PED_STAMINA 0x21496c0ULL // 0x775A1CA7893AA8B5
-_GET_PED_STAMINA
+// _GET_PED_STAMINA
 #define OFF__CHANGE_PED_STAMINA 0x21495b0ULL // 0xC3D4B754C0E86B9E
-_CHANGE_PED_STAMINA
+// _CHANGE_PED_STAMINA
 // money (single-player cash, stored in CENTS)
 #define OFF__MONEY_GET_CASH_BALANCE 0x1f8c120ULL // 0x0C02DABFA3B98176
-_MONEY_GET_CASH_BALANCE
+// _MONEY_GET_CASH_BALANCE
 #define OFF__MONEY_INCREMENT_CASH_BALANCE 0x1f8c1c0ULL // 0xBC3422DC91667621
-_MONEY_INCREMENT_CASH_BALANCE
+// _MONEY_INCREMENT_CASH_BALANCE
 #define OFF__MONEY_DECREMENT_CASH_BALANCE 0x1f8c150ULL // 0x466BC8769CF26A7A
-_MONEY_DECREMENT_CASH_BALANCE
+// _MONEY_DECREMENT_CASH_BALANCE
 // weather
 #define OFF_SET_WEATHER_TYPE 0x1f7edf0ULL // 0x59174F1AFE095B5A
-SET_WEATHER_TYPE
+// SET_WEATHER_TYPE
 #define OFF_SET_CURR_WEATHER_STATE 0x1f7f0b0ULL // 0xFA3E3CA8A1DE6D5D
-SET_CURR_WEATHER_STATE
+// SET_CURR_WEATHER_STATE
 #define OFF__SET_WEATHER_TYPE_FROZEN 0x1f7f140ULL // 0xD74ACDF7DB8114AF
-_SET_WEATHER_TYPE_FROZEN
+// _SET_WEATHER_TYPE_FROZEN
 // time (in-game clock)
 #define OFF_SET_CLOCK_TIME 0x1dc8830ULL // 0x3A52C59FFB2DEED8
-SET_CLOCK_TIME
+// SET_CLOCK_TIME
 #define OFF_PAUSE_CLOCK 0x1dc8910ULL // 0x4D1A590C92BF377E
-PAUSE_CLOCK
+// PAUSE_CLOCK
 #define OFF_GET_CLOCK_HOURS 0x1dc89a0ULL // 0xC82CF208C2B19199
-GET_CLOCK_HOURS
+// GET_CLOCK_HOURS
 #define ADD_REASON_DEFAULT_MONEY 0x2CD419DCu // joaat
-ADD_REASON_DEFAULT (money add reason)
+// ADD_REASON_DEFAULT (money add reason)
 // honour. no native sets it directly: the story keeps it in the saved-global
-slot
+// slot
 // Global_40.f_11095.f_35 and mirrors that into the HONOR_CURRENT stat.
 #define OFF_STAT_ID_SET_INT 0x221b990ULL // 0xA4DDF5DF95E65EEE
-STAT_ID_SET_INT
+// STAT_ID_SET_INT
 #define STAT_HASH_HONOR_CURRENT 0x89587B4Eu // joaat
-HONOR_CURRENT (rdr3_discoveries stat_values.lua)
+// HONOR_CURRENT (rdr3_discoveries stat_values.lua)
 #define GLOBAL_HONOR_INDEX 11170 // 40 + 11095 + 35
 #define GLOBAL_HONOR_UNLOCK_INDEX 7898 // 40 + 7857 + 1,
-first word of featureUnlocked[]
+// first word of featureUnlocked[]
 #define HONOR_WIDE_RANGE_BIT 6
 #define HONOR_NARROW_LIMIT 240
 #define HONOR_WIDE_LIMIT 320
 // script-global block table. the vm's global-load handler (0x5d2a6cc) does
 // block = index >> 18, slot = index & 0x3ffff, each slot 8 bytes.
 #define OFF_GLOBAL_BLOCK_TABLE 0x940F7B8ULL // u64[64] block base
-pointers
+// pointers
 #define OFF_GLOBAL_BLOCK_LOADED 0x940F9B8ULL // u8[64], block
-loaded flags
+// loaded flags
 #define GLOBAL_BLOCK_SHIFT 18
 #define GLOBAL_BLOCK_MASK 0x3FFFF
 #define GLOBAL_BLOCK_COUNT 64
@@ -334,7 +333,7 @@ typedef void (*native_fn)(NativeCtx*);
 // generic native call. base = running eboot base, off = handler offset in
 // offsets.h,
 // a/n = up to 16 input slots (ped handles go in the low dword). returns the
-result slot.
+// result slot.
 static inline uint64_t nat_call(uint64_t base, uint64_t off, const uint64_t *a,
 uint32_t n) {
 uint64_t ret = 0;
@@ -419,10 +418,11 @@ typedef void (*get_player_ped_t)(NativeCtx *);
 // per-frame tick on the script thread: the game calls GET_PLAYER_PED
 // constantly, we gate it
 // down to once per rendered frame with GET_FRAME_COUNT, then run input, menu
-and the toggles.
+// and the toggles.
 static void hk_tick(NativeCtx *ctx) {
+(void)ctx;
 Detour_Stub(&g_detour, get_player_ped_t, ctx); // let the original fill
-ctx->ret first
+// ctx->ret first
 unsigned f = (unsigned)nat_call(g_base, OFF_GET_FRAME_COUNT, 0, 0);
 if (f == g_lastFrame) return;
 g_lastFrame = f;
@@ -431,6 +431,7 @@ if (ui_is_open()) ui_tick();
 features_apply_all(g_base);
 }
 int32_t module_start(size_t argc, const void *args) {
+(void)argc; (void)args;
 struct proc_info pi;
 if (sys_sdk_proc_info(&pi) != 0) return 0;
 if (strcmp(pi.titleid, GAME_TITLEID) != 0 &&
@@ -442,12 +443,12 @@ g_base = pi.base_address;
 ui_set_root(features_build_root);
 config_load(); // restore saved toggles before the first tick
 Detour_Construct(&g_detour, DetourMode_x64);
-Detour_DetourFunction(&g_detour, g_base + OFF_GET_PLAYER_PED, (void
-*)hk_tick);
+Detour_DetourFunction(&g_detour, g_base + OFF_GET_PLAYER_PED, (void *)hk_tick);
 g_hooked = 1;
 return 0;
 }
 int32_t module_stop(size_t argc, const void *args) {
+(void)argc; (void)args;
 if (g_hooked) {
 Detour_RestoreFunction(&g_detour);
 Detour_Destroy(&g_detour);
@@ -536,7 +537,7 @@ typedef struct {
 int kind;
 const char *label;
 int *state; // UI_TOGGLE flag / scroller value or
-index
+// index
 void (*page)(void); // UI_SUBMENU
 void (*fn)(void); // UI_ACTION
 int lo, hi, step; // UI_SCROLL_INT bounds
@@ -559,9 +560,9 @@ static int s_open;
 static int s_comboPrev; // edge-detect for the R1+O combo
 static int s_justOpened;// swallow the opening frame's inputs
 static float s_hotY = -1.0f; // smoothed highlight y, lerps toward the
-cursor row
+// cursor row
 static float s_anim; // 0..1 open-in progress (panel
-eases/slides in)
+// eases/slides in)
 static char s_noteMsg[128]; // toast text
 static const char *s_noteCol = "E8D9B8";
 static int s_noteTimer;
@@ -643,16 +644,15 @@ s_noteTimer = 150;
 // normalized 0..1 coords; DRAW_RECT x/y is the rect center. positions, sizes
 // and colors are eyeball starting points - tune on console.
 // toggle checkbox: a bordered box, filled amber (checked) when on, hollow when
-off
+// off
 static void ui_checkbox(float cx, float cy, int on) {
 ui_draw_rect(cx, cy, 0.014f, 0.021f, 60, 48, 30, 240); // frame
 ui_draw_rect(cx, cy, 0.010f, 0.015f, 18, 14, 10, 255); // inner bg
 if (on) ui_draw_rect(cx, cy, 0.007f, 0.010f, 214, 158, 48, 255); // check
-mark
+// mark
 }
 static void ui_draw(void) {
-const float MX = 0.825f, MW = 0.230f; // top-right panel (epinegui
-layout)
+const float MX = 0.825f, MW = 0.230f; // top-right panel (epinegui layout)
 const float bannerY = 0.138f, bannerH = 0.040f;
 const float rowH = 0.035f;
 const float firstRowY = bannerY + bannerH * 0.5f + rowH * 0.5f + 0.004f;
@@ -660,9 +660,8 @@ const float textL = MX - MW * 0.5f + 0.012f;
 const float textR = MX + MW * 0.5f - 0.016f;
 const float dx = (1.0f - s_anim) * 0.10f; // slide in from the right
 // _BG_DISPLAY_TEXT ALIGN=CENTER centers in the field [x,1.0], so centered
-text at box
-// center CX needs x = 2*CX-1; vertically it sits ~size*0.0004 above the
-box center.
+// // text at box center CX needs x = 2*CX-1; vertically it sits ~size*0.0004 above the
+// box center.
 const float cx = 2.0f * (MX + dx) - 1.0f;
 // brand box: COWBOY MENU centered inside the red box above the menu
 const float brandH = 0.046f;
@@ -691,12 +690,10 @@ const char *hex = hot ? "1A1206" : "D8C9A8";
 float ty = cy - 0.012f;
 ui_item *it = &s_items[i];
 if (it->kind == UI_SCROLL_INT) {
-char lb[96]; snprintf(lb, sizeof lb, "%s: [ %d ]", it->label, it-
->state ? *it->state : 0);
+char lb[96]; snprintf(lb, sizeof lb, "%s: [ %d ]", it->label, it->state ? *it->state : 0);
 ui_draw_text(lb, textL + dx, ty, 22, "body", hex, "LEFT");
 } else if (it->kind == UI_SCROLL_OPT) {
-const char *v = (it->state && it->opts && *it->state >= 0 && *it-
->state < it->nopts)
+const char *v = (it->state && it->opts && *it->state >= 0 && *it->state < it->nopts)
 ? it->opts[*it->state] : "";
 char lb[96]; snprintf(lb, sizeof lb, "%s: [ %s ]", it->label, v);
 ui_draw_text(lb, textL + dx, ty, 22, "body", hex, "LEFT");
@@ -739,9 +736,9 @@ ui_input_excl(s_nav[i]);
 int up = ui_ctrl_just_dis(CTRL_UP);
 int down = ui_ctrl_just_dis(CTRL_DOWN);
 // left/right: edge-detect off the HELD disabled state - the "just pressed"
-variant doesn't
+// variant doesn't
 // fire for frontend left/right on this build, so scrollers would never
-move.
+// // move.
 static int s_lHeld, s_rHeld;
 int lNow = (int)nat_call(g_base, OFF_IS_DISABLED_CONTROL_PRESSED,
 (uint64_t[]){0, CTRL_LEFT}, 2);
@@ -787,8 +784,7 @@ if (*it->state < it->lo) *it->state = it->lo;
 if (*it->state > it->hi) *it->state = it->hi;
 ui_sound("NAV_LEFT");
 } else if (it->kind == UI_SCROLL_OPT && it->state && it->nopts > 0) {
-*it->state = (*it->state + (right ? 1 : -1) + it->nopts) % it-
->nopts;
+*it->state = (*it->state + (right ? 1 : -1) + it->nopts) % it->nopts;
 // option changes stay local until X confirms the selection
 ui_sound("NAV_LEFT");
 }
@@ -799,15 +795,14 @@ ui_item *it = &s_items[s_cursor];
 if (it->kind == UI_TOGGLE) {
 if (it->state) {
 *it->state = !*it->state;
-snprintf(s_noteMsg, sizeof s_noteMsg, "%s: %s", it->label, *it-
->state ? "ENABLED" : "DISABLED");
+snprintf(s_noteMsg, sizeof s_noteMsg, "%s: %s", it->label, *it->state ? "ENABLED" : "DISABLED");
 s_noteCol = *it->state ? "7CCB6B" : "D8795A";
 s_noteTimer = 150;
 }
 ui_sound("SELECT");
 } else if (it->kind == UI_ACTION) {
 ui_notify(it->label); // default toast; the fn can override via
-ui_notify()
+// ui_notify()
 if (it->fn) it->fn();
 ui_sound("SELECT");
 } else if (it->kind == UI_SUBMENU) {
@@ -827,7 +822,7 @@ ui_sound("SELECT");
 if (it->state && it->nopts > 0) {
 if (it->apply) {
 // apply-select rows use X as confirm; left/right only
-previews
+// previews
 it->apply(it->apply_id);
 } else {
 *it->state = (*it->state + 1) % it->nopts;
@@ -840,13 +835,13 @@ ui_draw();
 }
 /* ================== [8] config.c ================== */
 // goldhen plugins can write anywhere under /data. keep it next to the loader
-config.
+// config.
 // overridable for host-side tests.
 #ifndef CONFIG_PATH
 #define CONFIG_PATH "/data/GoldHEN/cowboy_menu.ini"
 #endif
 // scroller defaults mirrored from features.c so a missing ini section restores
-them
+// them
 extern int g_cfg_money_idx, g_cfg_weather_idx, g_cfg_hour, g_cfg_minute;
 static const char *const FIELD[] = {
 "god", "no_satchel", "never_wanted", "super_run", "super_swim",
@@ -3704,10 +3699,9 @@ static const char *const RDO_SIG[] = {
 "kbk", "jjjb"
 };
 static const char *const RDO_NSNAME[RDO_NS] =
-{ "NETWORK","PLAYER","STATS","ITEMDATABASE","DATABINDING","INVENTORY","TELEMETR Y","MINIGAME","COMPENDIUM","SOCIALCLUB","COLLECTABLE","POSSE","UILOG","ATTRIBUT E","UIFEED","NETSHOPPING","VOICE","UIAPPS","CREW","UISTATEMACHINE","UNLOCK","MO NEY","UISTICKYFEED","COMPAPP","GOOGLE_ANALYTICS","UIEVENTS","SOCIALCLUBFEED" };
+{ "NETWORK","PLAYER","STATS","ITEMDATABASE","DATABINDING","INVENTORY","TELEMETRY","MINIGAME","COMPENDIUM","SOCIALCLUB","COLLECTABLE","POSSE","UILOG","ATTRIBUTE","UIFEED","NETSHOPPING","VOICE","UIAPPS","CREW","UISTATEMACHINE","UNLOCK","MONEY","UISTICKYFEED","COMPAPP","GOOGLE_ANALYTICS","UIEVENTS","SOCIALCLUBFEED" };
 static const uint16_t RDO_NSFIRST[RDO_NS] =
-{ 0,566,961,1049,1133,1216,1299,1377,1425,1459,1492,1523,1554,1584,1611,1638,16
-62,1686,1705,1723,1735,1744,1752,1760,1765,1769,1773 };
+{ 0,566,961,1049,1133,1216,1299,1377,1425,1459,1492,1523,1554,1584,1611,1638,1662,1686,1705,1723,1735,1744,1752,1760,1765,1769,1773 };
 static const uint16_t RDO_NSCOUNT[RDO_NS] =
 { 566,395,88,84,83,83,78,48,34,33,31,31,30,27,27,24,24,19,18,12,9,8,8,5,4,4,2 }
 ;
@@ -4441,8 +4435,7 @@ static const RdoNat RDO[] = {
 {0xABC532F9098BFD9DULL,"GET_PLAYER_WANTED_LEVEL",2},
 {0x36E3D8B5A6552FE8ULL,"GET_TARGET_CHARACTER_NAME_FOR_LOCAL_PLAYER",19},
 {0x0335106F3ACABBEDULL,"GET_TARGET_CHARACTER_NAME_SCRIPT_OVERRIDE_HASH",19},
-{0x755E08680F21EF30ULL,"GET_TARGET_CHARACTER_NAME_SCRIPT_OVERRIDE_RAW_STRING",1
-9},
+{0x755E08680F21EF30ULL,"GET_TARGET_CHARACTER_NAME_SCRIPT_OVERRIDE_RAW_STRING",19},
 {0x80B00EB26D9521C7ULL,"GET_WANTED_LEVEL_RADIUS",1},
 {0x1B1A3B358F7D8F07ULL,"GET_WANTED_LEVEL_THRESHOLD",1},
 {0xC11469DCA6FC3BB5ULL,"HAS_FORCE_CLEANUP_OCCURRED",1},
@@ -4841,8 +4834,7 @@ static const RdoNat RDO[] = {
 {0xCFB06801F5099B25ULL,"_ITEMDATABASE_GET_SHOP_INVENTORIES_ITEM_INFO_BY_KEY",37
 },
 {0x76C752D788A76813ULL,"_ITEMDATABASE_GET_SHOP_INVENTORIES_REQUIREMENT_GROUP_IN FO",46},
-{0xE0EA5C031AE5539FULL,"_ITEMDATABASE_GET_SHOP_INVENTORIES_REQUIREMENT_INFO",23
-6},
+{0xE0EA5C031AE5539FULL,"_ITEMDATABASE_GET_SHOP_INVENTORIES_REQUIREMENT_INFO",236},
 {0x66A6D76B6BB999B4ULL,"_ITEMDATABASE_GET_SHOP_LAYOUT_INFO",13},
 {0xD66114469978B55BULL,"_ITEMDATABASE_GET_SHOP_LAYOUT_MENU_INFO_BY_ID",37},
 {0xF04247092F193B75ULL,"_ITEMDATABASE_GET_SHOP_LAYOUT_MENU_INFO_BY_INDEX",46},
@@ -5026,8 +5018,7 @@ static const RdoNat RDO[] = {
 {0xD740F11FBC8AEF43ULL,"_INVENTORY_SET_INVENTORY_ITEM_HIDDEN_2",39},
 {0x227522FD59DDB7E8ULL,"_INVENTORY_SET_INVENTORY_ITEM_INSPECTION_ENABLED",39},
 {0x65A5F70F4A292EBEULL,"_INVENTORY_SET_INVENTORY_ITEM_IN_USE",39},
-{0x6D2F987736A42D4CULL,"_INVENTORY_SET_INVENTORY_ITEM_WEATHER_EFFECTIVENESS",26
-1},
+{0x6D2F987736A42D4CULL,"_INVENTORY_SET_INVENTORY_ITEM_WEATHER_EFFECTIVENESS",261},
 {0xF2753D691BCDA314ULL,"_INVENTORY_SWAP_INVENTORY_ITEM",256},
 {0xD80A8854DB5CFBA5ULL,"_INVENTORY_UPDATE_INVENTORY_ITEM",252},
 {0xE36D4A38D28D9CFBULL,"_INVENTORY_USE_BACKUP_INVENTORY",6},
@@ -5632,8 +5623,7 @@ s_rootPage++; }
 static void rdo_prev(void) { if (s_nsPage > 0) s_nsPage--; }
 static void rdo_next(void) { if ((s_nsPage + 1) * RDO_PER <
 (int)RDO_NSCOUNT[s_ns]) s_nsPage++; }
-#define RDO_NS_FN(i) static void rdo_ns_##i(void) { s_ns = (i); s_nsPage = 0;
-rdo_ns_page(); }
+#define RDO_NS_FN(i) static void rdo_ns_##i(void) { s_ns = (i); s_nsPage = 0; rdo_ns_page(); }
 RDO_NS_FN(0) RDO_NS_FN(1) RDO_NS_FN(2) RDO_NS_FN(3) RDO_NS_FN(4) RDO_NS_FN(5)
 RDO_NS_FN(6) RDO_NS_FN(7) RDO_NS_FN(8) RDO_NS_FN(9) RDO_NS_FN(10) RDO_NS_FN(11)
 RDO_NS_FN(12) RDO_NS_FN(13) RDO_NS_FN(14) RDO_NS_FN(15) RDO_NS_FN(16)
@@ -5644,8 +5634,7 @@ rdo_ns_3, rdo_ns_4, rdo_ns_5, rdo_ns_6, rdo_ns_7, rdo_ns_8, rdo_ns_9,
 rdo_ns_10, rdo_ns_11, rdo_ns_12, rdo_ns_13, rdo_ns_14, rdo_ns_15, rdo_ns_16,
 rdo_ns_17, rdo_ns_18, rdo_ns_19, rdo_ns_20, rdo_ns_21, rdo_ns_22, rdo_ns_23,
 rdo_ns_24, rdo_ns_25, rdo_ns_26 };
-#define RDO_ROW_FN(i) static void rdo_row_##i(void) { int t = s_base + (i); if
-(s_sel != t) { s_sel = t; rdo_reset_args(); } rdo_native_page(); }
+#define RDO_ROW_FN(i) static void rdo_row_##i(void) { int t = s_base + (i); if (s_sel != t) { s_sel = t; rdo_reset_args(); } rdo_native_page(); }
 RDO_ROW_FN(0) RDO_ROW_FN(1) RDO_ROW_FN(2) RDO_ROW_FN(3) RDO_ROW_FN(4)
 RDO_ROW_FN(5) RDO_ROW_FN(6) RDO_ROW_FN(7) RDO_ROW_FN(8) RDO_ROW_FN(9)
 RDO_ROW_FN(10) RDO_ROW_FN(11) RDO_ROW_FN(12) RDO_ROW_FN(13) RDO_ROW_FN(14)
@@ -5762,18 +5751,18 @@ FeatureState g_feat = {0};
 static inline uint64_t fu(float f) { union { float f; uint32_t u; } x; x.f = f;
 return (uint64_t)x.u; }
 // rage scrVector3: components sit in their own 8-byte slots (x@0, y@8, z@16).
-VERIFY layout on-console
+// VERIFY layout on-console
 typedef struct { float x; uint32_t _p0; float y; uint32_t _p1; float z;
 uint32_t _p2; } ScrVec3;
 // firing-pattern joaat used by rapid fire. VERIFY
 #define FIRING_PATTERN_FULL_AUTO 0xC6EE6B4Cu
 // joaat("ADD_REASON_DEFAULT"). rdr2's inventory rejects an add with a zero
-reason, so
+// reason, so
 // GIVE_WEAPON_TO_PED silently does nothing without this - this was the core
-weapon bug.
+// weapon bug.
 #define ADD_REASON_DEFAULT 0x2CD419DCu
 // canonical rdr2 weapon joaat hashes (build-independent, from
-femga/rdr3_discoveries weapons.lua)
+// femga/rdr3_discoveries weapons.lua)
 static const uint32_t WEAPONS[] = {
 0x169F59F7u, // revolver cattleman
 0x16D655F7u, // revolver cattleman mexican
@@ -5821,7 +5810,7 @@ static const uint32_t WEAPONS[] = {
 static const uint32_t SEMIAUTO[] = { 0x657065D6u, 0x8580C63Eu, 0x6D9BB970u };
 #define NSEMIAUTO (sizeof(SEMIAUTO) / sizeof(SEMIAUTO[0]))
 // long guns only - the horse saddle holsters hold long arms + bow, not
-sidearms/throwables/melee
+// sidearms/throwables/melee
 static const uint32_t LONGARMS[] = {
 0xF5175BA1u, 0xA84762ECu, 0x95B24592u, 0x7194721Eu, // repeaters
 0x63F46DE6u, 0x772C8DD6u, 0xDDF7BC1Eu, // rifles
@@ -5838,10 +5827,8 @@ static const char *const MONEY_LABELS[] =
 #define NMONEY (sizeof(MONEY_AMOUNTS) / sizeof(MONEY_AMOUNTS[0]))
 // weather types (joaat of the lowercased name)
 static const uint32_t WEATHER_HASHES[] = {
-0x614A1F91u,0x30FDAF5Cu,0xBB898D2Du,0x19D4F1D9u,0x995C7F44u,0x54A69840u,0xB6778
-29Fu,
-0x7C1C4A13u,0x75A9E268u,0xEFB6EFF6u,0x23FB812Bu,0x27EA2814u,0xD61BDE01u,0x5974E
-8E5u,0xB17F6111u,
+0x614A1F91u,0x30FDAF5Cu,0xBB898D2Du,0x19D4F1D9u,0x995C7F44u,0x54A69840u,0xB677829Fu,
+0x7C1C4A13u,0x75A9E268u,0xEFB6EFF6u,0x23FB812Bu,0x27EA2814u,0xD61BDE01u,0x5974E8E5u,0xB17F6111u,
 };
 static const char *const WEATHER_NAMES[] = {
 "Sunny","Clouds","Overcast","Dark","Drizzle","Rain","Thunder",
@@ -5853,12 +5840,11 @@ static const uint32_t TACK[] = { 0xC10B5450u, 0x587DD49Fu, 0xC6C381F5u,
 0x5277E9BAu, 0x508B80B9u, 0x9FD99D7Du };
 #define NTACK (sizeof(TACK) / sizeof(TACK[0]))
 // the wittemore (arthur's debauchery suit). shop-item component hashes from
-// femga/rdr3_discoveries cloth_hash_names.lua - SP male. vest+tie pick honor
-variants.
+// femga/rdr3_discoveries cloth_hash_names.lua - SP male. vest+tie pick honor variants.
 static const uint32_t WITTEMORE_BLUE[] = {
 0xEB679BBFu, // coat - CLOTHING_SP_COAT_HEIST01_VARIATION_01
 0x91B2F27Bu, // shirt - CLOTHING_SP_SHIRT_FANCY01_VARIATION_01 (same fancy
-set, no clip)
+// set, no clip)
 0x0E5E7EBCu, // pants - unnamed SP male
 0x8112D739u, // boots - CLOTHING_ITEM_BOOTS_PZERO_002
 0x5CB81FEBu, // vest - CLOTHING_HL_PLAYER_VEST_010_1 (blue, high honor)
@@ -5871,7 +5857,7 @@ static const uint32_t WITTEMORE_RED[] = {
 };
 #define NWITTEMORE (sizeof(WITTEMORE_BLUE) / sizeof(WITTEMORE_BLUE[0]))
 // scroller state for the money / weather / time menus - exposed for config
-save/load
+// save/load
 int g_cfg_money_idx = 2, g_cfg_weather_idx = 0, g_cfg_hour = 12, g_cfg_minute =
 0;
 #define s_money_idx g_cfg_money_idx
@@ -5943,15 +5929,14 @@ if (state->ped != ped) {
 if (entity_exists(base, state->ped)) {
 if (state->god) set_entity_god(base, state->ped, 0);
 if (state->stamina)
-nat_call(base, OFF_SET_PED_RESET_FLAG, (uint64_t[]){(uint32_t)state-
->ped, PRF_INFINITE_STAMINA, 0}, 3);
+nat_call(base, OFF_SET_PED_RESET_FLAG, (uint64_t[]){(uint32_t)state->ped, PRF_INFINITE_STAMINA, 0}, 3);
 }
 *state = (PedProtection){.ped = ped};
 }
 if (!ped) return;
 if (god || state->god) set_entity_god(base, ped, god);
 // reset flags expire each frame; this blocks stamina use without refilling
-it
+// it
 if (stamina || state->stamina)
 nat_call(base, OFF_SET_PED_RESET_FLAG, (uint64_t[]){(uint32_t)ped,
 PRF_INFINITE_STAMINA, stamina}, 3);
@@ -6054,7 +6039,7 @@ nat_call(base, OFF__SET_ACTIVE_META_PED_COMPONENTS_UPDATED, (uint64_t[])
 {(uint32_t)ped, 0}, 2);
 }
 // never wanted - set caps on enable, wipe score every frame, restore on
-disable
+// disable
 if (g_feat.never_wanted) {
 if (!prev.never_wanted) {
 nat_call(base, OFF_SET_MAX_WANTED_LEVEL, (uint64_t[]){0}, 1);
@@ -6069,15 +6054,15 @@ nat_call(base, OFF_CLEAR_PLAYER_PAST_CRIMES, (uint64_t[])
 nat_call(base, OFF_CLEAR_WANTED_SCORE, (uint64_t[]){(uint32_t)player}, 1);
 } else if (prev.never_wanted) {
 nat_call(base, OFF_SET_MAX_WANTED_LEVEL, (uint64_t[]){6}, 1); // VERIFY
-default max
+// default max
 nat_call(base, OFF__SET_DISABLE_PLAYER_WANTED_LEVEL, (uint64_t[])
 {(uint32_t)player, 0}, 2);
 nat_call(base, OFF__SET_LAW_DISABLED, (uint64_t[]){0}, 1);
 }
 // super run - move_rate_override is animation-only (did nothing). a forward
-impulse each frame
+// impulse each frame
 // while actually running is what speeds the player up. y=+20 is entity-local
-forward, flag 1 = impulse.
+// forward, flag 1 = impulse.
 if (g_feat.super_run && ped &&
 !(int)nat_call(base, OFF_IS_PED_RAGDOLL, (uint64_t[]){(uint32_t)ped}, 1)
 &&
@@ -6104,9 +6089,9 @@ if (g_feat.slow_motion) nat_call(base, OFF_SET_TIME_SCALE, (uint64_t[])
 else if (prev.slow_motion) nat_call(base, OFF_SET_TIME_SCALE, (uint64_t[])
 {fu(1.0f)}, 1);
 // unlimited deadeye - _MODIFY_INFINITE_TRAIL_VISION blocks drain on both
-deadeye and
+// deadeye and
 // eagle eye like the engine's own cheat does. persist flag is on the player
-so it only
+// so it only
 // needs an edge call; pin the core each frame so the gauge reads full.
 if (g_feat.unlimited_deadeye && ped) {
 if (s_deadeye_player >= 0 && s_deadeye_player != player)
@@ -6129,10 +6114,9 @@ if (g_feat.player_ignore) nat_call(base, OFF_SET_EVERYONE_IGNORE_PLAYER,
 (uint64_t[]){(uint32_t)player, 1}, 2);
 else if (prev.player_ignore) nat_call(base, OFF_SET_EVERYONE_IGNORE_PLAYER,
 (uint64_t[]){(uint32_t)player, 0}, 2);
-// infinite ammo - clip native stops reloads; reserve ammo is PER-WEAPON
-(hash arg), so loop
+// infinite ammo - clip native stops reloads; reserve ammo is PER-WEAPON (hash arg), so loop
 // over the weapon set. the old call passed weaponHash 0 which targets
-nothing, so reserve kept draining.
+// nothing, so reserve kept draining.
 if (g_feat.infinite_ammo && ped) {
 nat_call(base, OFF__SET_PED_INFINITE_AMMO_CLIP, (uint64_t[]){(uint32_t)ped,
 1}, 2);
@@ -6161,7 +6145,7 @@ nat_call(base, OFF_SET_PED_FIRING_PATTERN, (uint64_t[]){(uint32_t)ped,
 FIRING_PATTERN_FULL_AUTO}, 2);
 }
 // perfect accuracy - experimental, affects auto-aim/deadeye not manual aim.
-VERIFY
+// VERIFY
 if (g_feat.perfect_accuracy) {
 nat_call(base, OFF__SET_PLAYER_TOTAL_ACCURACY_MODIFIER, (uint64_t[])
 {(uint32_t)player, fu(100.0f)}, 2);
@@ -6170,15 +6154,13 @@ nat_call(base, OFF_SET_PED_ACCURACY, (uint64_t[]){(uint32_t)ped, 100}, 2);
 nat_call(base, OFF__SET_PLAYER_TOTAL_ACCURACY_MODIFIER, (uint64_t[])
 {(uint32_t)player, fu(1.0f)}, 2);
 }
-// explosive bullet - detonate at each NEW shot impact. the last-impact coord
-persists, so
-// dedupe or it re-blasts every frame at the same spot. type 25 =
-EXP_TAG_DYNAMITE (4 was molotov).
+// explosive bullet - detonate at each NEW shot impact. the last-impact coord persists, so
+// dedupe or it re-blasts every frame at the same spot. type 25 = EXP_TAG_DYNAMITE (4 was molotov).
 {
 static float eb_lx, eb_ly, eb_lz; static int eb_primed;
 if (g_feat.explosive_bullet && ped) {
 if (!prev.explosive_bullet) eb_primed = 0; // fresh enable: baseline
-off a stale impact
+// off a stale impact
 ScrVec3 c; memset(&c, 0, sizeof c);
 int hit = (int)nat_call(base, OFF_GET_PED_LAST_WEAPON_IMPACT_COORD,
 (uint64_t[]){(uint32_t)ped, (uint64_t)
@@ -6196,14 +6178,13 @@ eb_primed = 0;
 }
 }
 // teleport gun - jump to each NEW shot impact. the last-impact coord
-persists, so without a
+// persists, so without a
 // dedupe it yanks you back every frame; +1z keeps you from clipping into the
-ground.
+// ground.
 {
 static float tg_lx, tg_ly, tg_lz; static int tg_primed;
 if (g_feat.teleport_gun && ped) {
-if (!prev.teleport_gun) tg_primed = 0; // fresh enable: baseline, don't
-warp on a stale impact
+if (!prev.teleport_gun) tg_primed = 0; // fresh enable: baseline, don't warp on a stale impact
 ScrVec3 c; memset(&c, 0, sizeof c);
 int hit = (int)nat_call(base, OFF_GET_PED_LAST_WEAPON_IMPACT_COORD,
 (uint64_t[]){(uint32_t)ped, (uint64_t)
@@ -6244,14 +6225,14 @@ apply_ped_protection(base, &s_horse_protection, protectedHorse,
 g_feat.horse_god, g_feat.horse_unlimited_stamina);
 if (mount) {
 // invisibility - SET_ENTITY_VISIBLE(false) cascades to the attached rider
-and hides the player;
+// and hides the player;
 // alpha fades only the mount's own drawables, so the rider stays visible.
 if (g_feat.horse_invisible) nat_call(base, OFF_SET_ENTITY_ALPHA,
 (uint64_t[]){(uint32_t)mount, 0, 0}, 3);
 else if (prev.horse_invisible) nat_call(base, OFF_RESET_ENTITY_ALPHA,
 (uint64_t[]){(uint32_t)mount}, 1);
 // super run - impulse each frame while the horse is actually galloping
-(move-rate was anim-only)
+// (move-rate was anim-only)
 if (g_feat.horse_super_run &&
 !(int)nat_call(base, OFF_IS_PED_RAGDOLL, (uint64_t[]){(uint32_t)mount},
 1) &&
@@ -6273,14 +6254,14 @@ prev = g_feat;
 }
 // ---- one-shot actions ----
 // one corrected GIVE_WEAPON_TO_PED call. inHand=1 forces it drawn, else
-holstered.
+// holstered.
 // args: ped, weapon, ammo, forceInHand, forceInHolster,
-attachPoint(0=primary),
+// attachPoint(0=primary),
 // allowMultipleCopies(0 so re-give does not stack), 0.5f, 1.0f,
-addReason(must be valid), ignoreUnlocks, degradation, p12
+// // addReason(must be valid), ignoreUnlocks, degradation, p12
 static void give_one_weapon(int ped, uint32_t w, int ammo, int inHand) {
 // 11th arg = bIgnoreUnlocks MUST be 1: with 0, story/unlock-locked weapons
-are silently
+// are silently
 // rejected (that was the partial give-all bug).
 nat_call(g_base, OFF_GIVE_WEAPON_TO_PED,
 (uint64_t[]){(uint32_t)ped, w, (uint32_t)ammo, inHand ? 1u : 0u, inHand ?
@@ -6294,16 +6275,13 @@ static void give_all_weapons(void) {
 int ped = cur_ped(); if (!ped) return;
 for (unsigned i = 0; i < NWEAPONS; i++)
 give_one_weapon(ped, WEAPONS[i], 500, 0); // holster each; they land in
-the wheel
+// the wheel
 ui_notify("all weapons given");
 }
 // ---- max upgrade all weapons ----
-// one functional "max" part per exclusive slot (longest barrel, extended
-clip/mag/tube, wide
-// iron sight, grip/stock, scope on bolt rifles). cosmetic variants and
-FRAME_VERTDATA are left
-// out (FRAME_VERTDATA breaks other parts' colors). component joaats from
-rdr3_discoveries.
+// one functional "max" part per exclusive slot (longest barrel, extended clip/mag/tube, wide
+// iron sight, grip/stock, scope on bolt rifles). cosmetic variants and FRAME_VERTDATA are left
+// out (FRAME_VERTDATA breaks other parts' colors). component joaats from rdr3_discoveries.
 static const uint32_t UC_CATTLEMAN[] = { 0xDC341AAFu, 0x7FD24272u,
 0x1B0D8E5Bu };
 static const uint32_t UC_SCHOFIELD[] = { 0xE4297827u, 0x3DC5FDB4u,
@@ -6367,9 +6345,9 @@ int ped = cur_ped(); if (!ped) return;
 for (unsigned i = 0; i < NUPGRADES; i++) {
 const WeaponUpgrade *u = &WEAPON_UPGRADES[i];
 give_one_weapon(ped, u->weapon, 500, 0); // must own the gun before a
-component attaches
+// component attaches
 // _GIVE_WEAPON_COMPONENT_TO_ENTITY(entity, componentHash, weaponHash,
-p3=1) - component THEN weapon
+// p3=1) - component THEN weapon
 for (unsigned j = 0; j < u->n; j++)
 nat_call(g_base, OFF__GIVE_WEAPON_COMPONENT_TO_ENTITY,
 (uint64_t[]){(uint32_t)ped, u->comps[j], u->weapon, 1}, 4);
@@ -6380,10 +6358,8 @@ static void give_all_ammo(void) {
 int ped = cur_ped(); if (!ped) return;
 for (unsigned i = 0; i < NWEAPONS; i++) {
 uint32_t w = WEAPONS[i];
-// own the weapon first - SET_PED_AMMO / GET_PED_AMMO_TYPE_FROM_WEAPON are
-no-ops on an unowned
-// weapon (type resolves to 0), so the old refill never applied.
-give_one_weapon re-tops ammo.
+// own the weapon first - SET_PED_AMMO / GET_PED_AMMO_TYPE_FROM_WEAPON are no-ops on an unowned
+// weapon (type resolves to 0), so the old refill never applied. give_one_weapon re-tops ammo.
 give_one_weapon(ped, w, 500, 0);
 nat_call(g_base, OFF__ENABLE_ALL_SPECIAL_AMMO_FOR_PED, (uint64_t[])
 {(uint32_t)ped, w}, 2);
@@ -6409,7 +6385,7 @@ for (unsigned i = 0; i < NWEAPONS; i++) give_one_weapon(ped, WEAPONS[i], 500,
 nat_call(g_base, OFF__DELETE_WEAPON_OBJECTS_ON_HORSE, (uint64_t[])
 {(uint32_t)mount}, 1); // clean rack first
 // attach each long arm: (horse, weaponHash, ownerPed). saddle only shows ~2
-at once, rest stay owned
+// at once, rest stay owned
 for (unsigned i = 0; i < NLONGARMS; i++)
 nat_call(g_base, OFF__ATTACH_WEAPON_TO_HORSE_HOLSTER, (uint64_t[])
 {(uint32_t)mount, LONGARMS[i], (uint32_t)ped}, 3);
@@ -6418,7 +6394,7 @@ ui_notify("weapons on the horse");
 static void equip_semi_auto(void) {
 int ped = cur_ped(); if (!ped) return;
 give_one_weapon(ped, SEMIAUTO[0], 500, 1); // primary drawn (forces
-stream+draw now)
+// stream+draw now)
 for (unsigned i = 1; i < NSEMIAUTO; i++) give_one_weapon(ped, SEMIAUTO[i],
 500, 0);
 nat_call(g_base, OFF_SET_CURRENT_PED_WEAPON, (uint64_t[]){(uint32_t)ped,
@@ -6441,11 +6417,9 @@ static void take_all_weapons(void) { int ped = cur_ped(); if (ped)
 nat_call(g_base, OFF_REMOVE_ALL_PED_WEAPONS, (uint64_t[]){(uint32_t)ped, 1, 1},
 3); }
 // wipes dirt, blood (body + face), wound decals and wetness off the player
-ped.
-// same chain the game's own bathing script runs (bathing.c): env dirt + decal
-zones +
-// blood damage + the _SET_PED_DIRT_CLEANED finisher which is what actually
-scrubs clothes.
+// ped.
+// same chain the game's own bathing script runs (bathing.c): env dirt + decal zones +
+// blood damage + the _SET_PED_DIRT_CLEANED finisher which is what actually scrubs clothes.
 static void clean_player(void) {
 int ped = cur_ped(); if (!ped) return;
 nat_call(g_base, OFF_CLEAR_PED_ENV_DIRT, (uint64_t[]){(uint32_t)ped}, 1);
@@ -6455,7 +6429,7 @@ nat_call(g_base, OFF_CLEAR_PED_BLOOD_DAMAGE, (uint64_t[]){(uint32_t)ped}, 1);
 nat_call(g_base, OFF__CLEAR_PED_BLOOD_DAMAGE_FACIAL, (uint64_t[])
 {(uint32_t)ped, 0}, 2);
 // per-zone scrub for the zones CLEAR_PED_BLOOD_DAMAGE can miss
-(face/hands/legs)
+// (face/hands/legs)
 for (uint32_t z = 0; z < 10; z++)
 nat_call(g_base, OFF_CLEAR_PED_BLOOD_DAMAGE_BY_ZONE, (uint64_t[])
 {(uint32_t)ped, z}, 2);
@@ -6467,9 +6441,9 @@ nat_call(g_base, OFF__SET_PED_DAMAGE_CLEANLINESS, (uint64_t[]){(uint32_t)ped,
 ui_notify("player cleaned");
 }
 // outfit page - wardrobe-style actions. each applies the shop-item components
-straight
+// straight
 // onto the player ped (same flow the horse tack uses), then refreshes the
-variation.
+// variation.
 static void outfit_page(void) {
 ui_title("Outfits");
 ui_action("The Wittemore (High Honor)", equip_wittemore_blue);
@@ -6574,10 +6548,9 @@ int ped = cur_ped(); if (!ped) return;
 nat_call(g_base, OFF__REFRESH_META_PED_SHOP_ITEMS, (uint64_t[])
 {(uint32_t)ped, 1}, 2);
 // remove the active item and category; the category call alone can leave a
-player
+// player
 // suspenders component cached until the next variation rebuild.
-for (unsigned i = 0; i < sizeof(OF_SUSPENDERS) / sizeof(OF_SUSPENDERS[0]); i+
-+)
+for (unsigned i = 0; i < sizeof(OF_SUSPENDERS) / sizeof(OF_SUSPENDERS[0]); i++)
 nat_call(g_base, OFF__REMOVE_SHOP_ITEM_FROM_PED,
 (uint64_t[]){(uint32_t)ped, OF_SUSPENDERS[i], 0, 0}, 4);
 nat_call(g_base, OFF_REMOVE_SHOP_ITEM_FROM_PED_BY_CATEGORY,
@@ -6617,7 +6590,7 @@ if (!mount) mount = (int)nat_call(g_base, OFF__GET_SADDLE_HORSE_FOR_PLAYER,
 (uint64_t[]){(uint32_t)cur_player()}, 1);
 if (!mount) { ui_notify("no horse found"); return; }
 // the runtime bonding native alone snaps back; also write the backing
-attribute. PA_BONDING is
+// attribute. PA_BONDING is
 // attribute index 7, range 0-4 (4 = max).
 nat_call(g_base, OFF_SET_ATTRIBUTE_BASE_RANK, (uint64_t[]){(uint32_t)mount,
 7, 4}, 3);
@@ -6665,9 +6638,9 @@ ui_notify("money added");
 static void money_remove(void) {
 int cents = MONEY_AMOUNTS[s_money_idx] * 100;
 int bal = (int)nat_call(g_base, OFF__MONEY_GET_CASH_BALANCE, 0, 0); //
-balance in cents
+// balance in cents
 if (cents > bal) cents = bal; // clamp
-at 0
+// at 0
 if (cents > 0) nat_call(g_base, OFF__MONEY_DECREMENT_CASH_BALANCE,
 (uint64_t[]){(uint32_t)cents}, 1);
 ui_notify("money removed");
@@ -6696,17 +6669,17 @@ ui_notify("time set");
 }
 // ---- honour ----
 // The game has no honour native. The story scripts keep it in the saved-global
-slot
+// slot
 // Global_40.f_11095.f_35 (flat index 40+11095+35) and, after every change,
-mirror it into
+// mirror it into
 // the HONOR_CURRENT stat (see rob_register.ysc func_40). Range is -240..240
-until the story
+// until the story
 // unlocks -320..320 through bit 6 of Global_40.f_7857[0].
 //
 // Globals are reached through the script vm's block table (resolved from the
-vm global-load
+// vm global-load
 // handler at 0x5d2a6cc): block = index >> 18, slot = index & 0x3ffff, 8 bytes
-per slot.
+// per slot.
 // Block pointers are only valid once the vm has marked the block loaded.
 static int *global_slot(int index) {
 uint32_t block = (uint32_t)index >> GLOBAL_BLOCK_SHIFT;
@@ -6734,7 +6707,7 @@ return slot ? *slot : 0;
 }
 static void honor_stat(int value) {
 uint64_t stat_id[2] = { STAT_HASH_HONOR_CURRENT, 0 }; // {hash, 0}; handler
-reads [0] and [8]
+// reads [0] and [8]
 uint64_t a[3] = { (uint64_t)(uintptr_t)stat_id, (uint64_t)(uint32_t)value,
 1 };
 nat_call(g_base, OFF_STAT_ID_SET_INT, a, 3);
@@ -6758,8 +6731,7 @@ static void honor_min(void) { honor_write(-honor_limit()); }
 static void honor_zero(void) { honor_write(0); }
 static void honor_page(void) {
 ui_title("Honor");
-// defer the initial sync until a save is loaded and the vm has published
-block 0
+// defer the initial sync until a save is loaded and the vm has published block 0
 if (!s_honor_ready && global_slot(GLOBAL_HONOR_INDEX)) {
 s_honor_value = honor_get();
 s_honor_ready = 1;
