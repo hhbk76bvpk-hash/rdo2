@@ -416,29 +416,57 @@ ui_toggle_open_with_r1_o();
 if (ui_is_open()) ui_tick();
 r2m_apply_all(g_base);
 }
+static int r2m_boot(void) {
+    struct proc_info pi;
+    if (sys_sdk_proc_info(&pi) != 0) return -1;
+    if (strcmp(pi.titleid, GAME_TITLEID) != 0 &&
+        strcmp(pi.titleid, GAME_TITLEID_US) != 0) return -2;
+    /* accept 1.32 / 01.32 / anything containing 1.32 */
+    if (!pi.version[0]) return -3;
+    if (strcmp(pi.version, GAME_VERSION) != 0 &&
+        strcmp(pi.version, "0" GAME_VERSION) != 0 &&
+        !strstr(pi.version, "1.32")) return -3;
+    if (pi.base_address == 0) return -4;
+    if (g_hooked) return 0;
+    g_base = pi.base_address;
+    ui_set_root(r2m_build_root);
+    r2m_config_load();
+    Detour_Construct(&g_detour, DetourMode_x64);
+    Detour_DetourFunction(&g_detour, g_base + OFF_GET_PLAYER_PED, (void *)hk_tick);
+    g_hooked = 1;
+    return 0;
+}
+
+/* GoldHEN modern entry */
+attr_public int32_t plugin_load(int32_t argc, const char *argv[]) {
+    (void)argc; (void)argv;
+    (void)r2m_boot();
+    return 0;
+}
+attr_public int32_t plugin_unload(int32_t argc, const char *argv[]) {
+    (void)argc; (void)argv;
+    if (g_hooked) {
+        Detour_RestoreFunction(&g_detour);
+        Detour_Destroy(&g_detour);
+        g_hooked = 0;
+    }
+    return 0;
+}
+
+/* legacy entry used by some GoldHEN / crtprx paths */
 int32_t module_start(size_t argc, const void *args) {
-(void)argc; (void)args;
-struct proc_info pi;
-if (sys_sdk_proc_info(&pi) != 0) return 0;
-if (strcmp(pi.titleid, GAME_TITLEID) != 0 &&
-strcmp(pi.titleid, GAME_TITLEID_US) != 0) return 0;
-if (strcmp(pi.version, GAME_VERSION) != 0 &&
-strcmp(pi.version, "0" GAME_VERSION) != 0) return 0;
-if (pi.base_address == 0) return 0;
-g_base = pi.base_address;
-ui_set_root(r2m_build_root);
-r2m_config_load(); // restore saved toggles before the first tick
-Detour_Construct(&g_detour, DetourMode_x64);
-Detour_DetourFunction(&g_detour, g_base + OFF_GET_PLAYER_PED, (void *)hk_tick);
-g_hooked = 1;
-return 0;
+    (void)argc; (void)args;
+    (void)r2m_boot();
+    return 0;
 }
 int32_t module_stop(size_t argc, const void *args) {
-(void)argc; (void)args;
-if (g_hooked) {
-Detour_RestoreFunction(&g_detour);
-Detour_Destroy(&g_detour);
-g_hooked = 0;
+    (void)argc; (void)args;
+    if (g_hooked) {
+        Detour_RestoreFunction(&g_detour);
+        Detour_Destroy(&g_detour);
+        g_hooked = 0;
+    }
+    return 0;
 }
 return 0;
 }
