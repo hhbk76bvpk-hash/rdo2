@@ -11,20 +11,7 @@ Settings / RDO ONLINE
 #include <stdio.h>
 #include <string.h>
 #include <GoldHEN/Common.h>
-/* FeatureState embedded for ONE-FILE build (do not also compile features.c/config.c) */
-#ifndef FEATURES_H
-#define FEATURES_H
-#include <stdint.h>
-typedef struct {
-  int god, no_satchel, never_wanted, super_run, super_swim, super_jump,
-      invisible, slow_motion, unlimited_stamina, unlimited_deadeye, player_ignore;
-  int infinite_ammo, one_hit_kill, teleport_gun, rapid_fire, perfect_accuracy, explosive_bullet;
-  int horse_unlimited_stamina, horse_god, horse_invisible, horse_super_run;
-  int freeze_time;
-  int wittemore_variant;
-} FeatureState;
-#endif
-
+#include "features.h"
 /* ================== [1] offsets ================== */
 // rdr2 ps4 CUSA08519 game 1.32. ALL handler offsets below were resolved by
 // anchor-scanning
