@@ -11,33 +11,17 @@ Settings / RDO ONLINE
 #include <stdio.h>
 #include <string.h>
 #include <GoldHEN/Common.h>
-/* features.h embedded for one-file build */
+/* FeatureState embedded for ONE-FILE build (do not also compile features.c/config.c) */
 #ifndef FEATURES_H
 #define FEATURES_H
+#include <stdint.h>
 typedef struct {
-    int god;
-    int no_satchel;
-    int never_wanted;
-    int super_run;
-    int super_swim;
-    int super_jump;
-    int invisible;
-    int slow_motion;
-    int unlimited_stamina;
-    int unlimited_deadeye;
-    int player_ignore;
-    int infinite_ammo;
-    int one_hit_kill;
-    int teleport_gun;
-    int rapid_fire;
-    int perfect_accuracy;
-    int explosive_bullet;
-    int horse_unlimited_stamina;
-    int horse_god;
-    int horse_invisible;
-    int horse_super_run;
-    int freeze_time;
-    int wittemore_variant;
+  int god, no_satchel, never_wanted, super_run, super_swim, super_jump,
+      invisible, slow_motion, unlimited_stamina, unlimited_deadeye, player_ignore;
+  int infinite_ammo, one_hit_kill, teleport_gun, rapid_fire, perfect_accuracy, explosive_bullet;
+  int horse_unlimited_stamina, horse_god, horse_invisible, horse_super_run;
+  int freeze_time;
+  int wittemore_variant;
 } FeatureState;
 #endif
 
