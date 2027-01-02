@@ -378,14 +378,14 @@ void (*apply)(int id), int id); // X/LEFT/RIGHT cycle
 // given")
 void ui_notify(const char *msg);
 /* ================== [4] features api ================== */
-extern FeatureState g_feat;
-void features_apply_all(uint64_t base); // every frame from main.c tick
-void features_build_root(void); // ui_set_root(features_build_root)
+extern FeatureState r2m_feat;
+void r2m_apply_all(uint64_t base); // every frame from main.c tick
+void r2m_build_root(void); // ui_set_root(r2m_build_root)
 /* ================== [5] config api ================== */
-// persist g_feat + menu scrollers to /data/GoldHEN/cowboy_menu.ini
-void config_load(void); // call once at start; no-op if the file is absent
-void config_save(void); // write the current toggle/scroller state
-void config_delete(void); // remove the file (does not touch live state)
+// persist r2m_feat + menu scrollers to /data/GoldHEN/cowboy_menu.ini
+static void r2m_config_load(void); // call once at start; no-op if the file is absent
+static void r2m_config_save(void); // write the current toggle/scroller state
+static void r2m_config_delete(void); // remove the file (does not touch live state)
 /* ================== [6] main / module entry ================== */
 // #include <GoldHEN/Common.h> // orbis libkernel, goldhen (proc_info), detour
 // api
@@ -414,7 +414,7 @@ if (f == g_lastFrame) return;
 g_lastFrame = f;
 ui_toggle_open_with_r1_o();
 if (ui_is_open()) ui_tick();
-features_apply_all(g_base);
+r2m_apply_all(g_base);
 }
 int32_t module_start(size_t argc, const void *args) {
 (void)argc; (void)args;
@@ -426,8 +426,8 @@ if (strcmp(pi.version, GAME_VERSION) != 0 &&
 strcmp(pi.version, "0" GAME_VERSION) != 0) return 0;
 if (pi.base_address == 0) return 0;
 g_base = pi.base_address;
-ui_set_root(features_build_root);
-config_load(); // restore saved toggles before the first tick
+ui_set_root(r2m_build_root);
+r2m_config_load(); // restore saved toggles before the first tick
 Detour_Construct(&g_detour, DetourMode_x64);
 Detour_DetourFunction(&g_detour, g_base + OFF_GET_PLAYER_PED, (void *)hk_tick);
 g_hooked = 1;
@@ -828,7 +828,7 @@ ui_draw();
 #endif
 // scroller defaults mirrored from features.c so a missing ini section restores
 // them
-extern int g_cfg_money_idx, g_cfg_weather_idx, g_cfg_hour, g_cfg_minute;
+static int g_cfg_money_idx, g_cfg_weather_idx, g_cfg_hour, g_cfg_minute;
 static const char *const FIELD[] = {
 "god", "no_satchel", "never_wanted", "super_run", "super_swim",
 "super_jump",
@@ -844,12 +844,12 @@ static const char *const FIELD[] = {
 #define NFIELDS (sizeof(FIELD) / sizeof(FIELD[0]))
 static int *field_ptr(int i) {
 // FeatureState is a flat run of ints in declaration order - index into it
-// ponytail: // a table of &g_feat.x would be safer against reordering;
+// ponytail: // a table of &r2m_feat.x would be safer against reordering;
 // revisit if fields split
 _Static_assert(sizeof(FeatureState) / sizeof(int) >= 23, "field table out of sync");
-return &g_feat.god + i;
+return &r2m_feat.god + i;
 }
-void config_load(void) {
+static void r2m_config_load(void) {
 FILE *f = fopen(CONFIG_PATH, "r");
 if (!f) return;
 char line[128];
@@ -860,7 +860,7 @@ for (unsigned i = 0; i < NFIELDS; i++) {
 if (!strcmp(key, FIELD[i])) { *field_ptr((int)i) = v != 0; goto
 next; }
 }
-if (!strcmp(key, "wittemore_variant")) g_feat.wittemore_variant = v;
+if (!strcmp(key, "wittemore_variant")) r2m_feat.wittemore_variant = v;
 if (!strcmp(key, "money_idx")) g_cfg_money_idx = v;
 if (!strcmp(key, "weather_idx")) g_cfg_weather_idx = v;
 if (!strcmp(key, "hour")) g_cfg_hour = v;
@@ -869,19 +869,19 @@ next:;
 }
 fclose(f);
 }
-void config_save(void) {
+static void r2m_config_save(void) {
 FILE *f = fopen(CONFIG_PATH, "w");
 if (!f) { ui_notify("save failed (no write access)"); return; }
 for (unsigned i = 0; i < NFIELDS; i++)
 fprintf(f, "%s=%d\n", FIELD[i], *field_ptr((int)i) ? 1 : 0);
 fprintf(f,
 "wittemore_variant=%d\nmoney_idx=%d\nweather_idx=%d\nhour=%d\nminute=%d\n",
-g_feat.wittemore_variant, g_cfg_money_idx, g_cfg_weather_idx,
+r2m_feat.wittemore_variant, g_cfg_money_idx, g_cfg_weather_idx,
 g_cfg_hour, g_cfg_minute);
 fclose(f);
 ui_notify("config saved");
 }
-void config_delete(void) {
+static void r2m_config_delete(void) {
 remove(CONFIG_PATH);
 ui_notify("config deleted");
 }
@@ -5732,7 +5732,7 @@ ui_action("== CALL NATIVE ==", rdo_do_call);
 ui_action(s_retLbl, 0);
 }
 /* ================== [11] features.c ================== */
-FeatureState g_feat = {0};
+FeatureState r2m_feat = {0};
 // pack a float into the low 32 bits of a native arg slot
 static inline uint64_t fu(float f) { union { float f; uint32_t u; } x; x.f = f;
 return (uint64_t)x.u; }
@@ -5844,7 +5844,7 @@ static const uint32_t WITTEMORE_RED[] = {
 #define NWITTEMORE (sizeof(WITTEMORE_BLUE) / sizeof(WITTEMORE_BLUE[0]))
 // scroller state for the money / weather / time menus - exposed for config
 // save/load
-int g_cfg_money_idx = 2, g_cfg_weather_idx = 0, g_cfg_hour = 12, g_cfg_minute =
+static int g_cfg_money_idx = 2, g_cfg_weather_idx = 0, g_cfg_hour = 12, g_cfg_minute =
 0;
 #define s_money_idx g_cfg_money_idx
 #define s_weather_idx g_cfg_weather_idx
@@ -5931,21 +5931,21 @@ state->stamina = stamina;
 }
 static void apply_player_protection(uint64_t base, int player, int ped) {
 if (!entity_exists(base, ped)) ped = 0;
-if (s_god_player >= 0 && (!g_feat.god || !ped || s_god_player != player)) {
+if (s_god_player >= 0 && (!r2m_feat.god || !ped || s_god_player != player)) {
 nat_call(base, OFF_SET_PLAYER_INVINCIBLE, (uint64_t[])
 {(uint32_t)s_god_player, 0}, 2);
 s_god_player = -1;
 }
-if (g_feat.god && ped) {
+if (r2m_feat.god && ped) {
 nat_call(base, OFF_SET_PLAYER_INVINCIBLE, (uint64_t[]){(uint32_t)player,
 1}, 2);
 s_god_player = player;
 }
-apply_ped_protection(base, &s_player_protection, ped, g_feat.god,
-g_feat.unlimited_stamina);
+apply_ped_protection(base, &s_player_protection, ped, r2m_feat.god,
+r2m_feat.unlimited_stamina);
 }
 // ---- menu layout ----
-void features_build_root(void) {
+void r2m_build_root(void) {
 ui_title("Main");
 ui_submenu("Player", player_page);
 ui_submenu("Weapon Options", weapon_page);
@@ -5957,22 +5957,22 @@ ui_submenu("RDO ONLINE", rdo_root);
 }
 static void settings_page(void) {
 ui_title("Settings");
-ui_action("Save Config", config_save);
-ui_action("Delete Config", config_delete);
+ui_action("Save Config", r2m_config_save);
+ui_action("Delete Config", r2m_config_delete);
 }
 static void player_page(void) {
 ui_title("Player");
-ui_toggle("God Mode", &g_feat.god);
-ui_toggle("Remove Satchel", &g_feat.no_satchel);
-ui_toggle("Never Wanted", &g_feat.never_wanted);
-ui_toggle("Super Run", &g_feat.super_run);
-ui_toggle("Super Swim", &g_feat.super_swim);
-ui_toggle("Super Jump", &g_feat.super_jump);
-ui_toggle("Invisibility", &g_feat.invisible);
-ui_toggle("Slow Motion", &g_feat.slow_motion);
-ui_toggle("Unlimited Stamina", &g_feat.unlimited_stamina);
-ui_toggle("Unlimited Deadeye", &g_feat.unlimited_deadeye);
-ui_toggle("Player Ignore", &g_feat.player_ignore);
+ui_toggle("God Mode", &r2m_feat.god);
+ui_toggle("Remove Satchel", &r2m_feat.no_satchel);
+ui_toggle("Never Wanted", &r2m_feat.never_wanted);
+ui_toggle("Super Run", &r2m_feat.super_run);
+ui_toggle("Super Swim", &r2m_feat.super_swim);
+ui_toggle("Super Jump", &r2m_feat.super_jump);
+ui_toggle("Invisibility", &r2m_feat.invisible);
+ui_toggle("Slow Motion", &r2m_feat.slow_motion);
+ui_toggle("Unlimited Stamina", &r2m_feat.unlimited_stamina);
+ui_toggle("Unlimited Deadeye", &r2m_feat.unlimited_deadeye);
+ui_toggle("Player Ignore", &r2m_feat.player_ignore);
 ui_submenu("Honor", honor_page);
 ui_submenu("Outfits", outfit_page);
 ui_action("Clean Player", clean_player);
@@ -5989,24 +5989,24 @@ ui_action("Dual Wield: Enable", dual_wield_enable);
 ui_action("Dual Wield: Disable", dual_wield_disable);
 ui_action("Take All Weapons", take_all_weapons);
 ui_action("Max Upgrade All Weapons", max_upgrade_all_weapons);
-ui_toggle("Infinite Ammo", &g_feat.infinite_ammo);
-ui_toggle("One Hit Kill", &g_feat.one_hit_kill);
-ui_toggle("Teleport Gun", &g_feat.teleport_gun);
-ui_toggle("Rapid Fire (exp)", &g_feat.rapid_fire);
-ui_toggle("Perfect Accuracy (exp)", &g_feat.perfect_accuracy);
-ui_toggle("Explosive Bullet (exp)", &g_feat.explosive_bullet);
+ui_toggle("Infinite Ammo", &r2m_feat.infinite_ammo);
+ui_toggle("One Hit Kill", &r2m_feat.one_hit_kill);
+ui_toggle("Teleport Gun", &r2m_feat.teleport_gun);
+ui_toggle("Rapid Fire (exp)", &r2m_feat.rapid_fire);
+ui_toggle("Perfect Accuracy (exp)", &r2m_feat.perfect_accuracy);
+ui_toggle("Explosive Bullet (exp)", &r2m_feat.explosive_bullet);
 }
 static void horse_page(void) {
 ui_title("Horse Options");
-ui_toggle("Unlimited Stamina", &g_feat.horse_unlimited_stamina);
-ui_toggle("God Mode", &g_feat.horse_god);
-ui_toggle("Invisibility", &g_feat.horse_invisible);
-ui_toggle("Super Run", &g_feat.horse_super_run);
+ui_toggle("Unlimited Stamina", &r2m_feat.horse_unlimited_stamina);
+ui_toggle("God Mode", &r2m_feat.horse_god);
+ui_toggle("Invisibility", &r2m_feat.horse_invisible);
+ui_toggle("Super Run", &r2m_feat.horse_super_run);
 ui_action("Bonding Level Max", bonding_max);
 ui_action("Upgrade Saddle & Tack", horse_shop);
 }
 // ---- per-frame apply ----
-void features_apply_all(uint64_t base) {
+void r2m_apply_all(uint64_t base) {
 static FeatureState prev; // last frame, for one-shot off/restore edges
 int player = (int)nat_call(base, OFF_PLAYER_ID, 0, 0);
 int ped = (int)nat_call(base, OFF_PLAYER_PED_ID, 0, 0);
@@ -6014,7 +6014,7 @@ if (!ped) ped = (int)nat_call(base, OFF_GET_PLAYER_PED, (uint64_t[]){0xFF},
 1);
 apply_player_protection(base, player, ped);
 // remove satchel - self-limiting strip chain, gated on the component check
-if (g_feat.no_satchel && ped &&
+if (r2m_feat.no_satchel && ped &&
 (int)nat_call(base, OFF__IS_META_PED_USING_COMPONENT, (uint64_t[])
 {(uint32_t)ped, HASH_SATCHELS}, 2)) {
 nat_call(base, OFF_REMOVE_TAG_FROM_META_PED, (uint64_t[]){(uint32_t)ped,
@@ -6026,7 +6026,7 @@ nat_call(base, OFF__SET_ACTIVE_META_PED_COMPONENTS_UPDATED, (uint64_t[])
 }
 // never wanted - set caps on enable, wipe score every frame, restore on
 // disable
-if (g_feat.never_wanted) {
+if (r2m_feat.never_wanted) {
 if (!prev.never_wanted) {
 nat_call(base, OFF_SET_MAX_WANTED_LEVEL, (uint64_t[]){0}, 1);
 nat_call(base, OFF__SET_DISABLE_PLAYER_WANTED_LEVEL, (uint64_t[])
@@ -6049,7 +6049,7 @@ nat_call(base, OFF__SET_LAW_DISABLED, (uint64_t[]){0}, 1);
 // impulse each frame
 // while actually running is what speeds the player up. y=+20 is entity-local
 // forward, flag 1 = impulse.
-if (g_feat.super_run && ped &&
+if (r2m_feat.super_run && ped &&
 !(int)nat_call(base, OFF_IS_PED_RAGDOLL, (uint64_t[]){(uint32_t)ped}, 1)
 &&
 ((int)nat_call(base, OFF_IS_PED_RUNNING, (uint64_t[]){(uint32_t)ped},
@@ -6060,17 +6060,17 @@ nat_call(base, OFF_APPLY_FORCE_TO_ENTITY,
 (uint64_t[]){(uint32_t)ped, 1, fu(0.0f), fu(20.0f), fu(0.0f), fu(0.0f),
 fu(0.0f), fu(0.0f),
 1, 1, 1, 1, 0, 1}, 14);
-if (g_feat.super_swim) nat_call(base, OFF_SET_SWIM_MULTIPLIER_FOR_PLAYER,
+if (r2m_feat.super_swim) nat_call(base, OFF_SET_SWIM_MULTIPLIER_FOR_PLAYER,
 (uint64_t[]){(uint32_t)player, fu(1.49f)}, 2);
-if (g_feat.super_jump) nat_call(base, OFF_SET_SUPER_JUMP_THIS_FRAME,
+if (r2m_feat.super_jump) nat_call(base, OFF_SET_SUPER_JUMP_THIS_FRAME,
 (uint64_t[]){(uint32_t)player}, 1); // weak in rdr2
 // invisibility
-if (g_feat.invisible) nat_call(base, OFF_SET_ENTITY_VISIBLE,
+if (r2m_feat.invisible) nat_call(base, OFF_SET_ENTITY_VISIBLE,
 (uint64_t[]){(uint32_t)ped, 0}, 2);
 else if (prev.invisible) nat_call(base, OFF_SET_ENTITY_VISIBLE,
 (uint64_t[]){(uint32_t)ped, 1}, 2);
 // slow motion
-if (g_feat.slow_motion) nat_call(base, OFF_SET_TIME_SCALE, (uint64_t[])
+if (r2m_feat.slow_motion) nat_call(base, OFF_SET_TIME_SCALE, (uint64_t[])
 {fu(0.3f)}, 1);
 else if (prev.slow_motion) nat_call(base, OFF_SET_TIME_SCALE, (uint64_t[])
 {fu(1.0f)}, 1);
@@ -6079,7 +6079,7 @@ else if (prev.slow_motion) nat_call(base, OFF_SET_TIME_SCALE, (uint64_t[])
 // eagle eye like the engine's own cheat does. persist flag is on the player
 // so it only
 // needs an edge call; pin the core each frame so the gauge reads full.
-if (g_feat.unlimited_deadeye && ped) {
+if (r2m_feat.unlimited_deadeye && ped) {
 if (s_deadeye_player >= 0 && s_deadeye_player != player)
 nat_call(base, OFF__MODIFY_INFINITE_TRAIL_VISION, (uint64_t[])
 {(uint32_t)s_deadeye_player, 0}, 2); // release old player
@@ -6096,14 +6096,14 @@ nat_call(base, OFF__MODIFY_INFINITE_TRAIL_VISION, (uint64_t[])
 s_deadeye_player = -1;
 }
 // player ignore
-if (g_feat.player_ignore) nat_call(base, OFF_SET_EVERYONE_IGNORE_PLAYER,
+if (r2m_feat.player_ignore) nat_call(base, OFF_SET_EVERYONE_IGNORE_PLAYER,
 (uint64_t[]){(uint32_t)player, 1}, 2);
 else if (prev.player_ignore) nat_call(base, OFF_SET_EVERYONE_IGNORE_PLAYER,
 (uint64_t[]){(uint32_t)player, 0}, 2);
 // infinite ammo - clip native stops reloads; reserve ammo is PER-WEAPON (hash arg), so loop
 // over the weapon set. the old call passed weaponHash 0 which targets
 // nothing, so reserve kept draining.
-if (g_feat.infinite_ammo && ped) {
+if (r2m_feat.infinite_ammo && ped) {
 nat_call(base, OFF__SET_PED_INFINITE_AMMO_CLIP, (uint64_t[]){(uint32_t)ped,
 1}, 2);
 for (unsigned i = 0; i < NWEAPONS; i++)
@@ -6117,14 +6117,14 @@ nat_call(base, OFF_SET_PED_INFINITE_AMMO, (uint64_t[]){(uint32_t)ped, 0,
 WEAPONS[i]}, 3);
 }
 // one hit kill - damage modifier (simpler than looping instant-kill groups)
-if (g_feat.one_hit_kill) nat_call(base,
+if (r2m_feat.one_hit_kill) nat_call(base,
 OFF_SET_PLAYER_WEAPON_DAMAGE_MODIFIER, (uint64_t[]){(uint32_t)player,
 fu(1000.0f)}, 2);
 else if (prev.one_hit_kill) nat_call(base,
 OFF_SET_PLAYER_WEAPON_DAMAGE_MODIFIER, (uint64_t[]){(uint32_t)player,
 fu(1.0f)}, 2);
 // rapid fire - experimental, these likely only govern ai firing. VERIFY
-if (g_feat.rapid_fire) {
+if (r2m_feat.rapid_fire) {
 nat_call(base, OFF_SET_PED_SHOOT_RATE, (uint64_t[]){(uint32_t)ped, 1000},
 2);
 nat_call(base, OFF_SET_PED_FIRING_PATTERN, (uint64_t[]){(uint32_t)ped,
@@ -6132,7 +6132,7 @@ FIRING_PATTERN_FULL_AUTO}, 2);
 }
 // perfect accuracy - experimental, affects auto-aim/deadeye not manual aim.
 // VERIFY
-if (g_feat.perfect_accuracy) {
+if (r2m_feat.perfect_accuracy) {
 nat_call(base, OFF__SET_PLAYER_TOTAL_ACCURACY_MODIFIER, (uint64_t[])
 {(uint32_t)player, fu(100.0f)}, 2);
 nat_call(base, OFF_SET_PED_ACCURACY, (uint64_t[]){(uint32_t)ped, 100}, 2);
@@ -6144,7 +6144,7 @@ nat_call(base, OFF__SET_PLAYER_TOTAL_ACCURACY_MODIFIER, (uint64_t[])
 // dedupe or it re-blasts every frame at the same spot. type 25 = EXP_TAG_DYNAMITE (4 was molotov).
 {
 static float eb_lx, eb_ly, eb_lz; static int eb_primed;
-if (g_feat.explosive_bullet && ped) {
+if (r2m_feat.explosive_bullet && ped) {
 if (!prev.explosive_bullet) eb_primed = 0; // fresh enable: baseline
 // off a stale impact
 ScrVec3 c; memset(&c, 0, sizeof c);
@@ -6169,7 +6169,7 @@ eb_primed = 0;
 // ground.
 {
 static float tg_lx, tg_ly, tg_lz; static int tg_primed;
-if (g_feat.teleport_gun && ped) {
+if (r2m_feat.teleport_gun && ped) {
 if (!prev.teleport_gun) tg_primed = 0; // fresh enable: baseline, don't warp on a stale impact
 ScrVec3 c; memset(&c, 0, sizeof c);
 int hit = (int)nat_call(base, OFF_GET_PED_LAST_WEAPON_IMPACT_COORD,
@@ -6188,8 +6188,8 @@ tg_primed = 0;
 }
 }
 // ---- horse: resolve the mount, apply to it ----
-int anyHorse = g_feat.horse_unlimited_stamina || g_feat.horse_god ||
-g_feat.horse_invisible || g_feat.horse_super_run ||
+int anyHorse = r2m_feat.horse_unlimited_stamina || r2m_feat.horse_god ||
+r2m_feat.horse_invisible || r2m_feat.horse_super_run ||
 prev.horse_god || prev.horse_invisible ||
 prev.horse_unlimited_stamina;
 int mount = 0;
@@ -6199,8 +6199,8 @@ if (anyHorse && ped &&
 mount = (int)nat_call(base, OFF_GET_MOUNT, (uint64_t[]){(uint32_t)ped}, 1);
 }
 int protectedHorse = mount;
-if (!protectedHorse && ped && (g_feat.horse_god ||
-g_feat.horse_unlimited_stamina)) {
+if (!protectedHorse && ped && (r2m_feat.horse_god ||
+r2m_feat.horse_unlimited_stamina)) {
 // keep the last horse protected after dismounting
 protectedHorse = s_horse_protection.ped;
 if (!entity_exists(base, protectedHorse))
@@ -6208,18 +6208,18 @@ protectedHorse = (int)nat_call(base, OFF__GET_SADDLE_HORSE_FOR_PLAYER,
 (uint64_t[]){(uint32_t)player}, 1);
 }
 apply_ped_protection(base, &s_horse_protection, protectedHorse,
-g_feat.horse_god, g_feat.horse_unlimited_stamina);
+r2m_feat.horse_god, r2m_feat.horse_unlimited_stamina);
 if (mount) {
 // invisibility - SET_ENTITY_VISIBLE(false) cascades to the attached rider
 // and hides the player;
 // alpha fades only the mount's own drawables, so the rider stays visible.
-if (g_feat.horse_invisible) nat_call(base, OFF_SET_ENTITY_ALPHA,
+if (r2m_feat.horse_invisible) nat_call(base, OFF_SET_ENTITY_ALPHA,
 (uint64_t[]){(uint32_t)mount, 0, 0}, 3);
 else if (prev.horse_invisible) nat_call(base, OFF_RESET_ENTITY_ALPHA,
 (uint64_t[]){(uint32_t)mount}, 1);
 // super run - impulse each frame while the horse is actually galloping
 // (move-rate was anim-only)
-if (g_feat.horse_super_run &&
+if (r2m_feat.horse_super_run &&
 !(int)nat_call(base, OFF_IS_PED_RAGDOLL, (uint64_t[]){(uint32_t)mount},
 1) &&
 ((int)nat_call(base, OFF_IS_PED_RUNNING, (uint64_t[])
@@ -6232,11 +6232,11 @@ fu(0.0f), fu(0.0f), fu(0.0f),
 1, 1, 1, 1, 0, 1}, 14);
 }
 // freeze time - pause/unpause the in-game clock on the toggle edge
-if (g_feat.freeze_time && !prev.freeze_time) nat_call(base, OFF_PAUSE_CLOCK,
+if (r2m_feat.freeze_time && !prev.freeze_time) nat_call(base, OFF_PAUSE_CLOCK,
 (uint64_t[]){1, 0}, 2);
-else if (!g_feat.freeze_time && prev.freeze_time) nat_call(base,
+else if (!r2m_feat.freeze_time && prev.freeze_time) nat_call(base,
 OFF_PAUSE_CLOCK, (uint64_t[]){0, 0}, 2);
-prev = g_feat;
+prev = r2m_feat;
 }
 // ---- one-shot actions ----
 // one corrected GIVE_WEAPON_TO_PED call. inHand=1 forces it drawn, else
@@ -6558,7 +6558,7 @@ static void self_kill(void) {
 int player = cur_player();
 int ped = cur_ped(); if (!ped) return;
 // drop god first or the damage won't register
-g_feat.god = 0;
+r2m_feat.god = 0;
 apply_player_protection(g_base, player, ped);
 nat_call(g_base, OFF_APPLY_DAMAGE_TO_PED, (uint64_t[]){(uint32_t)ped, 10000,
 1, 0, (uint32_t)ped}, 5);
@@ -6638,7 +6638,7 @@ ui_action("Apply Weather", apply_weather);
 ui_scroll_int("Hour", &s_hour, 0, 23, 1);
 ui_scroll_int("Minute", &s_minute, 0, 59, 1);
 ui_action("Apply Time", apply_time);
-ui_toggle("Freeze Time", &g_feat.freeze_time);
+ui_toggle("Freeze Time", &r2m_feat.freeze_time);
 }
 static void apply_weather(void) {
 uint32_t w = WEATHER_HASHES[s_weather_idx];
